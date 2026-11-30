@@ -242,7 +242,9 @@ fun StateMessage(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
     secondaryActionLabel: String? = null,
-    onSecondaryAction: (() -> Unit)? = null
+    onSecondaryAction: (() -> Unit)? = null,
+    // "Try again" by default; an empty list's "Browse" passes its own (or none).
+    actionIcon: ImageVector? = Icons.Default.Refresh
 ) {
     // Same layout as the empty / error states of AniStream and CineStream: a red icon, a bold title,
     // the explanation and a plain "Try again" pill.
@@ -258,7 +260,7 @@ fun StateMessage(
         if (actionLabel != null && onAction != null) {
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PillButton(actionLabel, onAction, icon = Icons.Default.Refresh)
+                PillButton(actionLabel, onAction, icon = actionIcon)
                 if (secondaryActionLabel != null && onSecondaryAction != null) {
                     PillButton(secondaryActionLabel, onSecondaryAction)
                 }

@@ -81,7 +81,9 @@ import kotlinx.coroutines.launch
 fun LibraryScreen(
     repository: MangaRepository,
     onMangaSelect: (Manga) -> Unit,
-    onContinue: (HistoryEntry) -> Unit
+    onContinue: (HistoryEntry) -> Unit,
+    // Empty lists offer a way to fill them: Home.
+    onBrowse: () -> Unit = {}
 ) {
     val history by remember { repository.historyEntries() }.collectAsState(initial = emptyList())
     val library by remember { repository.bookmarkedManga() }.collectAsState(initial = emptyList())
@@ -115,9 +117,9 @@ fun LibraryScreen(
             modifier = Modifier.fillMaxSize()
         ) { selected ->
             if (selected == 0) {
-                HistoryList(history, onContinue) { entry -> scope.launch { repository.removeFromHistory(entry.manga) } }
+                HistoryList(history, onContinue, onRemove = { entry -> scope.launch { repository.removeFromHistory(entry.manga) } }, onBrowse = onBrowse)
             } else {
-                SavedGrid(library, onMangaSelect)
+                SavedGrid(library, onMangaSelect, onBrowse)
             }
         }
     }
@@ -138,12 +140,15 @@ fun LibraryScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HistoryList(entries: List<HistoryEntry>, onContinue: (HistoryEntry) -> Unit, onRemove: (HistoryEntry) -> Unit) {
+private fun HistoryList(entries: List<HistoryEntry>, onContinue: (HistoryEntry) -> Unit, onRemove: (HistoryEntry) -> Unit, onBrowse: () -> Unit) {
     if (entries.isEmpty()) {
         StateMessage(
             icon = Icons.Default.History,
             title = "Nothing read yet",
-            message = "Chapters you open will appear here so you can pick up where you left off."
+            message = "Chapters you open will appear here so you can pick up where you left off.",
+            actionLabel = "Find something to read",
+            onAction = onBrowse,
+            actionIcon = null
         )
         return
     }
@@ -202,12 +207,15 @@ private fun HistoryList(entries: List<HistoryEntry>, onContinue: (HistoryEntry) 
 }
 
 @Composable
-private fun SavedGrid(library: List<Manga>, onMangaSelect: (Manga) -> Unit) {
+private fun SavedGrid(library: List<Manga>, onMangaSelect: (Manga) -> Unit, onBrowse: () -> Unit) {
     if (library.isEmpty()) {
         StateMessage(
             icon = Icons.Default.BookmarkBorder,
             title = "Your list is empty",
-            message = "Tap the bookmark on any title to keep it here."
+            message = "Tap the bookmark on any title to keep it here.",
+            actionLabel = "Browse manga",
+            onAction = onBrowse,
+            actionIcon = null
         )
         return
     }
