@@ -142,6 +142,9 @@ private fun ReaderContent(
             val loaded = repository.loadChapter(sourceId, mangaId, chapterId, chapterNumber)
             pages = loaded.pages
             servedBy = loaded.servedBy
+            // A saved page past the end (the source re-uploaded the chapter with fewer pages) resumes
+            // on the last page rather than off the end of the pager.
+            startPage = startPage.coerceAtMost((loaded.pages.size - 1).coerceAtLeast(0))
             currentPage = startPage + 1
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
