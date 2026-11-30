@@ -265,7 +265,9 @@ private fun ReaderContent(
             readerMode == ReaderMode.WEBTOON -> {
                 val listState = rememberLazyListState(initialFirstVisibleItemIndex = (currentPage - 1).coerceAtLeast(0))
                 LaunchedEffect(listState, pages) {
-                    snapshotFlow { listState.firstVisibleItemIndex }.distinctUntilChanged().collect { currentPage = it + 1 }
+                    // The end card is the item after the last page: it must not be saved as a page (resuming
+                    // would open on the end card instead of the last page), same cap as the paged reader.
+                    snapshotFlow { listState.firstVisibleItemIndex }.distinctUntilChanged().collect { currentPage = (it + 1).coerceAtMost(pages.size) }
                 }
                 SideEffect {
                     overflowHandler = { o -> listState.dispatchRawDelta(-o.y / zoom.scale) }
