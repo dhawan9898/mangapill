@@ -73,6 +73,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.outlined.Air
 import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.ReportProblem
 
 /** Settings, laid out like AniStream's and CineStream's: Appearance, Reader, Sources, Downloads, Data, About (with updates). */
 @OptIn(coil.annotation.ExperimentalCoilApi::class)
@@ -84,6 +86,7 @@ fun SettingsScreen(repository: MangaRepository) {
     val theme by prefs.theme.collectAsState()
     val clearGlass by prefs.clearGlass.collectAsState()
     val reduceMotion by prefs.reduceMotion.collectAsState()
+    var problems by remember { mutableStateOf(com.mangapill.app.data.ErrorReporter.recentProblems()) }
     val notInterested by prefs.notInterested.collectAsState()
     val readerMode by prefs.readerMode.collectAsState()
     val keepScreenOn by prefs.keepScreenOn.collectAsState()
@@ -214,6 +217,27 @@ fun SettingsScreen(repository: MangaRepository) {
 
             Spacer(Modifier.height(26.dp))
             SectionLabel("Sources")
+            // Source status: how each source answered this session (switched-off ones say so).
+            val health by repository.sourceHealth.collectAsState()
+            val remoteOff by prefs.remoteDisabledSources.collectAsState()
+            SettingsCard {
+                repository.sources.forEachIndexed { i, src ->
+                    if (i > 0) CardDivider()
+                    val h = health[src.id] ?: com.mangapill.app.data.repository.SourceHealth()
+                    ActionRow(
+                        Icons.Outlined.Public,
+                        src.name,
+                        when {
+                            src.id in remoteOff -> "Switched off for now: it stopped working for everyone"
+                            h.state == com.mangapill.app.data.repository.SourceHealth.State.UNKNOWN -> "Not used yet this session"
+                            else -> "${h.ok} answered, ${h.failed} failed this session"
+                        },
+                        onClick = null,
+                        trailing = if (src.id in remoteOff) "Off" else h.state.label
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
             OpdsServersCard(repository)
 
             if (downloads != null) {
@@ -234,6 +258,21 @@ fun SettingsScreen(repository: MangaRepository) {
             Spacer(Modifier.height(26.dp))
             SectionLabel("Data")
             SettingsCard {
+                ActionRow(
+                    Icons.Outlined.ReportProblem,
+                    "Recent problems",
+                    if (problems.isEmpty()) "Nothing has gone wrong lately." else "What failed lately, kept on this device. Tap to clear.",
+                    onClick = if (problems.isEmpty()) null else ({ com.mangapill.app.data.ErrorReporter.clearRecentProblems(); problems = emptyList() }),
+                    trailing = problems.size.takeIf { it > 0 }?.toString()
+                )
+                problems.take(5).forEach { p ->
+                    Text(
+                        "${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(p.at))} · ${p.message}${if (p.count > 1) " (${p.count}×)" else ""}",
+                        color = TextMuted, fontSize = 11.sp, maxLines = 2,
+                        modifier = Modifier.padding(start = 60.dp, end = 16.dp, bottom = 8.dp)
+                    )
+                }
+                CardDivider()
                 ActionRow(
                     Icons.AutoMirrored.Outlined.ManageSearch,
                     "Clear search history",

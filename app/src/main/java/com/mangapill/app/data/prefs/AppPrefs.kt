@@ -193,6 +193,16 @@ class AppPrefs(context: Context) {
         sp.edit().putString(KEY_CHAPTER_MARKS, marks.entries.take(200).joinToString("\n") { "${it.key}=${it.value}" }).apply()
     }
 
+    private val _remoteDisabled = MutableStateFlow(sp.getStringSet(KEY_REMOTE_DISABLED, null)?.toSet().orEmpty())
+    /** Sources switched off remotely (sources-config.json in the repository), so a broken one can be skipped without a release. */
+    val remoteDisabledSources: StateFlow<Set<String>> = _remoteDisabled.asStateFlow()
+    val remoteConfigFetchedAt: Long get() = sp.getLong(KEY_REMOTE_FETCHED, 0L)
+
+    fun setRemoteDisabledSources(ids: Set<String>) {
+        _remoteDisabled.value = ids
+        sp.edit().putStringSet(KEY_REMOTE_DISABLED, HashSet(ids)).putLong(KEY_REMOTE_FETCHED, System.currentTimeMillis()).apply()
+    }
+
     private fun loadRecents(): List<String> =
         sp.getString(KEY_RECENTS, null)?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
 
@@ -224,6 +234,8 @@ class AppPrefs(context: Context) {
         const val KEY_ONBOARDED = "onboarded"
         const val KEY_CHAPTER_MARKS = "chapter_marks"
         const val KEY_SERIES_MODES = "series_reader_modes"
+        const val KEY_REMOTE_DISABLED = "remote_disabled_sources"
+        const val KEY_REMOTE_FETCHED = "remote_config_fetched_at"
         const val MAX_NOT_INTERESTED = 400
         const val MAX_RECENTS = 8
     }

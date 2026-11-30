@@ -13,6 +13,7 @@ import com.mangapill.app.data.repository.MangaRepository
 import com.mangapill.app.data.scraper.BaseScraper
 import com.mangapill.app.data.sync.CloudSync
 import com.mangapill.app.data.sync.LibrarySync
+import kotlinx.coroutines.launch
 
 class MangapillApp : Application(), ImageLoaderFactory {
 
@@ -33,6 +34,10 @@ class MangapillApp : Application(), ImageLoaderFactory {
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
         CrashLog.install(filesDir, version)
         startErrorReporting(version)
+        // Remote kill switch for broken sources (data/RemoteSources.kt).
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+            com.mangapill.app.data.RemoteSources.refresh(repository.prefs)
+        }
     }
 
     /** Failures go to the app_errors table (see data/ErrorReporter.kt). */

@@ -117,8 +117,48 @@ object ErrorReporter {
      * Records a failure. [context] says what was being done (source, title, chapter...); it is
      * cleaned of query strings and secrets before it leaves the device. Never throws.
      */
+    // ---- Settings → Recent problems: the last few failures, kept on the device (cleaned like reports).
+    data class RecentProblem(val at: Long, val kind: String, val message: String, val count: Int)
+    private const val RECENT_KEY = "recent_problems"
+    private const val RECENT_MAX = 20
+    private val recent = ArrayList<RecentProblem>()
+    private var recentLoaded = false
+
+    private fun loadRecent(c: Config?) {
+        if (recentLoaded || c == null) return
+        recentLoaded = true
+        runCatching {
+            val arr = JSONArray(c.store.get(RECENT_KEY) ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                recent += RecentProblem(o.optLong("at"), o.optString("kind"), o.optString("message"), o.optInt("count", 1))
+            }
+        }
+    }
+
+    private fun rememberProblem(kind: String, message: String) {
+        synchronized(lock) {
+            loadRecent(config)
+            val i = recent.indexOfFirst { it.kind == kind && it.message == message }
+            val now = System.currentTimeMillis()
+            // A repeat moves to the top with its count raised; a new one goes on top.
+            val entry = if (i >= 0) recent.removeAt(i).let { it.copy(at = now, count = it.count + 1) } else RecentProblem(now, kind, clip(message, 300), 1)
+            recent.add(0, entry)
+            while (recent.size > RECENT_MAX) recent.removeAt(recent.size - 1)
+            config?.store?.set(RECENT_KEY, JSONArray(recent.map { JSONObject().put("at", it.at).put("kind", it.kind).put("message", it.message).put("count", it.count) }).toString())
+        }
+    }
+
+    /** Newest first. */
+    fun recentProblems(): List<RecentProblem> = synchronized(lock) { loadRecent(config); recent.toList() }
+
+    fun clearRecentProblems() {
+        synchronized(lock) { recent.clear(); config?.store?.set(RECENT_KEY, null) }
+    }
+
     fun report(kind: String, message: String, error: Throwable? = null, context: Map<String, Any?> = emptyMap()) {
         try {
+            rememberProblem(kind, clip(scrubUrls(message.ifBlank { error?.toString() ?: "Unknown error" }), 2000))
             val c = config ?: return
             val text = clip(scrubUrls(message.ifBlank { error?.toString() ?: "Unknown error" }), 2000)
             val stack = error?.let { StringWriter().also { w -> it.printStackTrace(PrintWriter(w)) }.toString() }

@@ -45,6 +45,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.first
 import com.mangapill.app.ui.components.GenreOnboardingSheet
+import com.mangapill.app.ui.components.OfflineBanner
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 
 class MainActivity : ComponentActivity() {
     // Back in front: pick up what other devices did. Leaving: send what was read here.
@@ -100,6 +103,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Shown above every screen while offline.
+                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                 AdaptiveAppScaffold(navController = navController) {
                     NavHost(
                         navController = navController,
@@ -184,6 +189,8 @@ class MainActivity : ComponentActivity() {
                             SettingsScreen(repository = repository)
                         }
                     }
+                }
+                OfflineBanner(Modifier.align(androidx.compose.ui.Alignment.TopCenter))
                 }
             }
         }

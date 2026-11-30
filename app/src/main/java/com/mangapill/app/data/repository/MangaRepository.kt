@@ -98,7 +98,18 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
 
     private fun enabledScrapers(): List<BaseScraper> {
         val enabled = prefs.enabledSources.value
-        return SourceRegistry.all.filter { it.sourceId in enabled }
+        // Sources switched off remotely (sources-config.json) sit out, unless that leaves none.
+        val remoteOff = prefs.remoteDisabledSources.value
+        val chosen = SourceRegistry.all.filter { it.sourceId in enabled }
+        return chosen.filter { it.sourceId !in remoteOff }.ifEmpty { chosen }
+    }
+
+    private val _sourceHealth = kotlinx.coroutines.flow.MutableStateFlow<Map<String, SourceHealth>>(emptyMap())
+    /** How each source answered this session (Settings → Source status). */
+    val sourceHealth: kotlinx.coroutines.flow.StateFlow<Map<String, SourceHealth>> = _sourceHealth
+
+    private fun recordSource(id: String, success: Boolean, ms: Long) {
+        _sourceHealth.value = _sourceHealth.value + (id to (_sourceHealth.value[id] ?: SourceHealth()).record(success, ms))
     }
 
     /** Sources that will be queried for [filters]: one explicit source, or every enabled one that supports them. */
@@ -144,6 +155,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
 
         for (source in healthy) {
             launch {
+                val startedAt = System.currentTimeMillis()
                 val outcome: Result<List<Manga>> = try {
                     Result.success(withTimeout(budget) { block(source) })
                 } catch (e: TimeoutCancellationException) {
@@ -154,6 +166,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
                     Result.failure(e)
                 }
 
+                recordSource(source.sourceId, outcome.isSuccess, System.currentTimeMillis() - startedAt)
                 lock.withLock {
                     pending--
                     outcome.onSuccess {
