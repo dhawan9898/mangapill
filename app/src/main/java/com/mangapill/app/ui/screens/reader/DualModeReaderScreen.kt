@@ -193,7 +193,7 @@ private fun ReaderContent(
     // Pre-fetch the next few pages so page turns are instant.
     LaunchedEffect(pages, currentPage) {
         val loader = context.imageLoader
-        pages.drop(currentPage).take(PREFETCH_PAGES).forEach { loader.enqueue(pageRequest(context, it)) }
+        pages.drop(currentPage).take(PREFETCH_PAGES).forEach { loader.enqueue(prefetchRequest(context, it, webtoon = !paged)) }
     }
 
     // Near the end of the chapter, download the whole next chapter into the disk cache so it
@@ -208,7 +208,7 @@ private fun ReaderContent(
         nextPrefetched = true
         val nextPages = runCatching { repository.loadChapter(sourceId, mangaId, next.id, next.chapterNumber).pages }.getOrNull() ?: return@LaunchedEffect
         val loader = context.imageLoader
-        nextPages.forEach { loader.enqueue(pageRequest(context, it)) }
+        nextPages.forEach { loader.enqueue(prefetchRequest(context, it, webtoon = !paged, keepInMemory = false)) }
     }
 
     // Persist reading progress whenever the visible page changes.
@@ -477,6 +477,30 @@ private const val PREFETCH_PAGES = 4
 
 /** Tallest a webtoon strip is decoded: at screen width this stays well under the 100 MB Android will draw. */
 private const val MAX_STRIP_HEIGHT_PX = 12_000
+
+/**
+ * A page fetched ahead of time. Decoded at the size it will be shown (the screen; webtoon strips to the
+ * screen's width): unsized, a prefetch decoded the full original, and a long strip at that size is the
+ * >100 MB bitmap pageRequest guards against. With [keepInMemory] false (the whole next chapter) it only
+ * fills the disk cache: 20-40 decoded pages would push the pages being read out of the memory cache.
+ */
+private fun prefetchRequest(context: Context, page: PageImage, webtoon: Boolean, keepInMemory: Boolean = true): ImageRequest {
+    val metrics = context.resources.displayMetrics
+    return ImageRequest.Builder(context)
+        .data(page.imageUrl)
+        .apply {
+            page.referer?.let { addHeader("Referer", it) }
+            if (keepInMemory) {
+                size(metrics.widthPixels, if (webtoon) MAX_STRIP_HEIGHT_PX else metrics.heightPixels)
+                scale(coil.size.Scale.FIT)
+            } else {
+                // Downloaded to disk; the decode that follows is a throwaway thumbnail.
+                size(64, 64)
+                memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+            }
+        }
+        .build()
+}
 
 /**
  * [maxWidthPx] > 0 (webtoon mode): the page is decoded to fit that width and [MAX_STRIP_HEIGHT_PX].
