@@ -164,6 +164,17 @@ class AppPrefs(context: Context) {
         sp.edit().putBoolean(KEY_ONBOARDED, true).apply()
     }
 
+    /** Newest chapter seen per series (key -> chapter), for New chapters. */
+    fun chapterMarks(): Map<String, Float> =
+        sp.getString(KEY_CHAPTER_MARKS, null)?.split('\n')?.mapNotNull { line ->
+            val i = line.lastIndexOf('=')
+            if (i <= 0) null else line.substring(i + 1).toFloatOrNull()?.let { line.substring(0, i) to it }
+        }?.toMap().orEmpty()
+
+    fun setChapterMarks(marks: Map<String, Float>) {
+        sp.edit().putString(KEY_CHAPTER_MARKS, marks.entries.take(200).joinToString("\n") { "${it.key}=${it.value}" }).apply()
+    }
+
     private fun loadRecents(): List<String> =
         sp.getString(KEY_RECENTS, null)?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
 
@@ -193,6 +204,7 @@ class AppPrefs(context: Context) {
         const val KEY_NOT_INTERESTED = "not_interested"
         const val KEY_PICKED_GENRES = "picked_genres"
         const val KEY_ONBOARDED = "onboarded"
+        const val KEY_CHAPTER_MARKS = "chapter_marks"
         const val MAX_NOT_INTERESTED = 400
         const val MAX_RECENTS = 8
     }

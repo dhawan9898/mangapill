@@ -62,6 +62,10 @@ class HomeState(
     val rails = mutableStateMapOf<HomeRail, RailState>()
     var because by mutableStateOf<Recommendation?>(null)
         private set
+    /** Followed series with chapters out since the reader caught up (series to new-chapter count). */
+    var newChapters by mutableStateOf<List<Pair<Manga, Int>>>(emptyList())
+        private set
+
     /** Genre slugs the reader reads most: their rails lead Home as "Because you like ...". */
     var favouriteGenres by mutableStateOf<List<String>>(emptyList())
         private set
@@ -82,6 +86,12 @@ class HomeState(
         loadRail(HomeRail.POPULAR)
         scope.launch { because = runCatching { repository.becauseYouRead(null) }.getOrNull() }
         scope.launch { favouriteGenres = runCatching { repository.favouriteGenres() }.getOrDefault(emptyList()) }
+        refreshNewChapters()
+    }
+
+    /** Re-checks the followed series for new chapters (start, pull to refresh, after reading). */
+    fun refreshNewChapters() {
+        scope.launch { runCatching { repository.newChapters() }.getOrNull()?.let { newChapters = it } }
     }
 
     fun updateQuery(value: String) {
@@ -190,6 +200,7 @@ class HomeState(
         scope.launch {
             try {
                 targets.mapNotNull { loadRail(it, force = true) }.joinAll()
+                runCatching { repository.newChapters() }.getOrNull()?.let { newChapters = it }
                 runCatching { repository.becauseYouRead(null) }.getOrNull()?.let { because = it }
             } finally {
                 refreshing = false

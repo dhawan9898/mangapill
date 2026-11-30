@@ -237,6 +237,28 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         return null
     }
 
+    /**
+     * Series the reader follows (library and recent reading) with chapters out since they caught up,
+     * newest reading first. Uses the cached chapter lists; at most [limit] series are checked.
+     */
+    suspend fun newChapters(limit: Int = 12): List<Pair<Manga, Int>> {
+        val rows = db.historyDao().getHistoryRows().first()
+        val readUpTo = rows.associate { it.manga.id to it.chapterNumber }
+        val library = db.bookmarkDao().getBookmarkedMangas().first().map { it.toManga() }
+        val followed = (rows.map { it.manga.toManga() } + library).distinctBy { it.key }.filter { it.key in readUpTo }.take(limit)
+        val marks = prefs.chapterMarks().toMutableMap()
+        val found = ArrayList<Pair<Manga, Int>>()
+        for (m in followed) {
+            val chapters = runCatching { getChapterList(m.sourceId, m.id) }.getOrNull() ?: continue
+            val latest = chapters.maxOfOrNull { it.chapterNumber } ?: continue
+            val (count, mark) = Taste.newChapters(readUpTo[m.key] ?: 0f, latest, marks[m.key])
+            marks[m.key] = mark
+            if (count > 0) found += m to count
+        }
+        prefs.setChapterMarks(marks)
+        return found
+    }
+
     /** Genre slugs the reader reads most (weighted by Taste), strongest first; empty without history. */
     suspend fun favouriteGenres(limit: Int = 3): List<String> {
         val rows = db.historyDao().getHistoryRows().first()

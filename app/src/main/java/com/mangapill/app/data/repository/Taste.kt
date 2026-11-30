@@ -35,4 +35,23 @@ object Taste {
         }
         return score.entries.sortedByDescending { it.value }.take(limit).map { it.key }
     }
+
+    /**
+     * New chapters of a series the reader follows (same rule as AniStream's new episodes): the app
+     * remembers the newest chapter it saw; when the reader had caught up with it and the series now
+     * has more, those are new. The first sighting only records. Returns (new count, mark to keep).
+     */
+    fun newChapters(readUpTo: Float, latest: Float, previous: Float?): Pair<Int, Float> {
+        if (!latest.isFinite() || latest <= 0f) return 0 to (previous ?: 0f)
+        val read = if (readUpTo.isFinite()) readUpTo else 0f
+        if (previous == null) return 0 to latest
+        // Read up to the newest: nothing new, and this is the new mark.
+        if (read >= latest) return 0 to latest
+        if (read >= previous && latest > previous) {
+            // Whole chapters only: 101.5 after 101 is one new release, not half of one.
+            val count = kotlin.math.ceil((latest - maxOf(read, previous)).toDouble()).toInt().coerceAtLeast(1)
+            return count to previous
+        }
+        return 0 to latest
+    }
 }

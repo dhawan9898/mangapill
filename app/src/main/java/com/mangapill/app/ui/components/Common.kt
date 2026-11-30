@@ -166,13 +166,25 @@ fun MangaPosterCard(
     manga: Manga,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onLongClick: (() -> Unit)? = null
+    onLongClick: (() -> Unit)? = null,
+    /** Small label on the cover ("3 new"); replaces the rating badge when set. */
+    badge: String? = null
 ) {
     LiquidGlassCard(modifier = modifier, cornerRadius = 18.dp, onClick = onClick, onLongClick = onLongClick) {
         Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
             MangaCover(manga, Modifier.fillMaxSize())
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(96.dp).background(ScrimBrush))
-            RatingBadge(manga.rating, Modifier.align(Alignment.TopEnd).padding(8.dp))
+            if (badge != null) {
+                Text(
+                    badge,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).clip(CircleShape).background(PurpleAccent).padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            } else {
+                RatingBadge(manga.rating, Modifier.align(Alignment.TopEnd).padding(8.dp))
+            }
             Text(
                 text = manga.title,
                 color = OnImage,

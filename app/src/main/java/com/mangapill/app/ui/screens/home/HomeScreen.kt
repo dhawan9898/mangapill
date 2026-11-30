@@ -78,6 +78,7 @@ fun HomeScreen(
     val history by remember { repository.historyEntries() }.collectAsState(initial = emptyList())
     val favorites by remember { repository.bookmarkedManga() }.collectAsState(initial = emptyList())
     LaunchedEffect(history.firstOrNull()?.manga?.key) { state.refreshRecommendations(history.firstOrNull()?.manga?.key) }
+    LaunchedEffect(history.firstOrNull()?.chapterId) { if (history.isNotEmpty()) state.refreshNewChapters() }
     val savedKeys = remember(favorites) { favorites.map { it.key }.toSet() }
     val notInterested by repository.prefs.notInterested.collectAsState()
     val picked by repository.prefs.pickedGenres.collectAsState()
@@ -168,6 +169,20 @@ fun HomeScreen(
         if (history.isNotEmpty()) {
             item(key = "continue") {
                 Box(Modifier.padding(horizontal = 16.dp)) { ContinueReadingRow(history.take(10), onContinue) }
+            }
+        }
+
+        if (state.newChapters.isNotEmpty()) {
+            item(key = "newchapters") {
+                val counts = state.newChapters.associate { it.first.key to it.second }
+                PosterRail(
+                    "New chapters",
+                    state.newChapters.map { it.first },
+                    onMangaSelect,
+                    { peek = it },
+                    "Out since you caught up",
+                    badgeOf = { m -> counts[m.key]?.let { if (it == 1) "1 new" else "$it new" } }
+                )
             }
         }
 

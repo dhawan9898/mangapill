@@ -252,7 +252,8 @@ fun PosterRail(
     onOpen: (Manga) -> Unit,
     onPeek: (Manga) -> Unit,
     subtitle: String? = null,
-    onSeeAll: (() -> Unit)? = null
+    onSeeAll: (() -> Unit)? = null,
+    badgeOf: ((Manga) -> String?)? = null
 ) {
     Column {
         RailHeader(title, subtitle, onSeeAll)
@@ -262,7 +263,7 @@ fun PosterRail(
             } else {
                 items(items.size, key = { items[it].key }) { i ->
                     val m = items[i]
-                    MangaPosterCard(m, onClick = { onOpen(m) }, modifier = Modifier.width(120.dp), onLongClick = { onPeek(m) })
+                    MangaPosterCard(m, onClick = { onOpen(m) }, modifier = Modifier.width(120.dp), onLongClick = { onPeek(m) }, badge = badgeOf?.invoke(m))
                 }
             }
         }

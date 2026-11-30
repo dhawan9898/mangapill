@@ -28,4 +28,16 @@ class TasteTest {
         )
         assertEquals(listOf("fantasy", "action"), top)
     }
+
+    @Test
+    fun newChaptersNeedACaughtUpReaderAndAGrownSeries() {
+        val (first, mark) = Taste.newChapters(100f, 100f, null)
+        assertEquals(0, first)
+        val (later, kept) = Taste.newChapters(100f, 103f, mark)
+        assertEquals(3, later)
+        assertEquals(100f, kept)
+        assertEquals(0, Taste.newChapters(103f, 103f, kept).first)
+        assertEquals(0, Taste.newChapters(40f, 103f, 100f).first)
+        assertEquals(1, Taste.newChapters(101f, 101.5f, 101f).first)
+    }
 }
