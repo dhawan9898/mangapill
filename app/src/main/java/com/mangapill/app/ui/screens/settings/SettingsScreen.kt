@@ -71,6 +71,8 @@ import com.mangapill.app.ui.theme.TextSecondary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.material.icons.outlined.Air
+import androidx.compose.material.icons.outlined.ThumbDown
 
 /** Settings, laid out like AniStream's and CineStream's: Appearance, Reader, Sources, Downloads, Data, About (with updates). */
 @OptIn(coil.annotation.ExperimentalCoilApi::class)
@@ -81,6 +83,8 @@ fun SettingsScreen(repository: MangaRepository) {
     val prefs = repository.prefs
     val theme by prefs.theme.collectAsState()
     val clearGlass by prefs.clearGlass.collectAsState()
+    val reduceMotion by prefs.reduceMotion.collectAsState()
+    val notInterested by prefs.notInterested.collectAsState()
     val readerMode by prefs.readerMode.collectAsState()
     val keepScreenOn by prefs.keepScreenOn.collectAsState()
     val tapToTurn by prefs.tapToTurn.collectAsState()
@@ -147,6 +151,14 @@ fun SettingsScreen(repository: MangaRepository) {
                     clearGlass,
                     prefs::setClearGlass
                 )
+                CardDivider()
+                ToggleRow(
+                    Icons.Outlined.Air,
+                    "Reduce motion",
+                    "Screens change without sliding or scaling.",
+                    reduceMotion,
+                    prefs::setReduceMotion
+                )
             }
 
             Spacer(Modifier.height(26.dp))
@@ -182,6 +194,14 @@ fun SettingsScreen(repository: MangaRepository) {
                     "The screen stays awake while a chapter is open.",
                     keepScreenOn,
                     prefs::setKeepScreenOn
+                )
+                CardDivider()
+                ActionRow(
+                    Icons.Outlined.ThumbDown,
+                    "Not interested",
+                    if (notInterested.isEmpty()) "Titles you hide from suggestions appear here." else "Tap to suggest the ${notInterested.size} hidden titles again.",
+                    onClick = if (notInterested.isEmpty()) null else prefs::clearNotInterested,
+                    trailing = if (notInterested.isEmpty()) "None" else "${notInterested.size}"
                 )
                 CardDivider()
                 ActionRow(

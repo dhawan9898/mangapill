@@ -120,6 +120,50 @@ class AppPrefs(context: Context) {
         sp.edit().putBoolean(KEY_TAP_TO_TURN, on).apply()
     }
 
+    private val _reduceMotion = MutableStateFlow(sp.getBoolean(KEY_REDUCE_MOTION, false))
+    /** Settings → Appearance → Reduce motion: screens change without sliding or scaling. */
+    val reduceMotion: StateFlow<Boolean> = _reduceMotion.asStateFlow()
+
+    fun setReduceMotion(on: Boolean) {
+        _reduceMotion.value = on
+        sp.edit().putBoolean(KEY_REDUCE_MOTION, on).apply()
+    }
+
+    private val _notInterested = MutableStateFlow(sp.getStringSet(KEY_NOT_INTERESTED, null)?.toSet().orEmpty())
+    /** Manga keys the reader asked never to be suggested ("Not interested" in the quick look). */
+    val notInterested: StateFlow<Set<String>> = _notInterested.asStateFlow()
+
+    fun addNotInterested(key: String) {
+        if (key.isBlank()) return
+        val next = (_notInterested.value + key).toList().takeLast(MAX_NOT_INTERESTED).toSet()
+        _notInterested.value = next
+        sp.edit().putStringSet(KEY_NOT_INTERESTED, HashSet(next)).apply()
+    }
+
+    fun clearNotInterested() {
+        _notInterested.value = emptySet()
+        sp.edit().remove(KEY_NOT_INTERESTED).apply()
+    }
+
+    private val _pickedGenres = MutableStateFlow(
+        sp.getString(KEY_PICKED_GENRES, null)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+    )
+    /** Genres picked on first launch: they lead Home until the reading history takes over. */
+    val pickedGenres: StateFlow<List<String>> = _pickedGenres.asStateFlow()
+
+    fun setPickedGenres(slugs: List<String>) {
+        val clean = slugs.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(8)
+        _pickedGenres.value = clean
+        sp.edit().putString(KEY_PICKED_GENRES, clean.joinToString(",")).apply()
+    }
+
+    /** True once the first-launch genre question was answered or skipped. */
+    val onboardingDone: Boolean get() = sp.getBoolean(KEY_ONBOARDED, false)
+
+    fun markOnboardingDone() {
+        sp.edit().putBoolean(KEY_ONBOARDED, true).apply()
+    }
+
     private fun loadRecents(): List<String> =
         sp.getString(KEY_RECENTS, null)?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
 
@@ -145,6 +189,11 @@ class AppPrefs(context: Context) {
         const val KEY_CLEAR_GLASS = "clear_glass"
         const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         const val KEY_TAP_TO_TURN = "tap_to_turn"
+        const val KEY_REDUCE_MOTION = "reduce_motion"
+        const val KEY_NOT_INTERESTED = "not_interested"
+        const val KEY_PICKED_GENRES = "picked_genres"
+        const val KEY_ONBOARDED = "onboarded"
+        const val MAX_NOT_INTERESTED = 400
         const val MAX_RECENTS = 8
     }
 }

@@ -227,8 +227,9 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         // The series that say most about taste first (a binge last week before one opened once).
         for ((row, _) in weighted.sortedByDescending { it.second }.take(5)) {
             val genre = genresOf(row.manga).maxByOrNull { affinity[it] ?: 0.0 } ?: continue
+            val skipped = prefs.notInterested.value
             val items = searchStream(SearchFilters(genre = genre), sourceId).last().items
-                .filter { it.key !in readKeys && normalize(it.title) !in readTitles }
+                .filter { it.key !in readKeys && it.key !in skipped && normalize(it.title) !in readTitles }
             if (items.isNotEmpty()) {
                 return Recommendation(row.manga.toManga(), Genres.bySlug(genre)?.name ?: genre, items.take(15))
             }
@@ -240,7 +241,9 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
     suspend fun favouriteGenres(limit: Int = 3): List<String> {
         val rows = db.historyDao().getHistoryRows().first()
         val now = System.currentTimeMillis()
-        return Taste.genreAffinity(rows.take(20).map { genresOf(it.manga) to Taste.readWeight(it.chapterNumber, it.lastReadAt, now) }, limit)
+        val fromHistory = Taste.genreAffinity(rows.take(20).map { genresOf(it.manga) to Taste.readWeight(it.chapterNumber, it.lastReadAt, now) }, limit)
+        // Before there is any history, the genres picked on first launch stand in.
+        return fromHistory.ifEmpty { prefs.pickedGenres.value.take(limit) }
     }
 
     private fun genresOf(entity: MangaEntity): List<String> =

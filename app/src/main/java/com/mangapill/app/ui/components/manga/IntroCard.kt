@@ -71,6 +71,7 @@ import com.mangapill.app.ui.theme.TextPrimary
 import com.mangapill.app.ui.theme.TextSecondary
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import androidx.compose.material.icons.outlined.ThumbDown
 
 /** Quick peek of a title in a glass bottom sheet: loads details and chapters on demand. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -125,7 +126,8 @@ fun IntroCardSheet(
             onBookmarkToggle = { scope.launch { repository.toggleBookmark(details) } },
             onOpenDetails = onOpenDetails,
             onChapter = onChapter,
-            modifier = Modifier.navigationBarsPadding()
+            modifier = Modifier.navigationBarsPadding(),
+            onNotInterested = { repository.prefs.addNotInterested(manga.key); onDismiss() }
         )
     }
 }
@@ -144,7 +146,9 @@ fun IntroCard(
     onBookmarkToggle: () -> Unit,
     onOpenDetails: () -> Unit,
     onChapter: (Chapter) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** "Not interested": never suggested again (null hides the button). */
+    onNotInterested: (() -> Unit)? = null
 ) {
     var synopsisExpanded by remember { mutableStateOf(false) }
     val springy = spring<androidx.compose.ui.unit.IntSize>(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
@@ -235,6 +239,7 @@ fun IntroCard(
                 active = isBookmarked
             )
             GlassIconButton(icon = Icons.Default.Info, contentDescription = "Open details", onClick = onOpenDetails)
+            onNotInterested?.let { GlassIconButton(icon = Icons.Outlined.ThumbDown, contentDescription = "Not interested: stop suggesting this", onClick = it) }
         }
 
         Spacer(Modifier.height(18.dp))

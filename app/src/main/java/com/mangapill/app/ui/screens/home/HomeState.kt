@@ -132,6 +132,11 @@ class HomeState(
     private var lastHistoryKey: String? = UNSET
 
     /** Re-computes "Because you read X" when the most recently read title changes. */
+    /** Re-reads the favourite genres (after the first-launch picks, or when history changes). */
+    fun refreshFavouriteGenres() {
+        scope.launch { runCatching { repository.favouriteGenres() }.getOrNull()?.let { favouriteGenres = it } }
+    }
+
     fun refreshRecommendations(latestHistoryKey: String?) {
         val previous = lastHistoryKey
         lastHistoryKey = latestHistoryKey

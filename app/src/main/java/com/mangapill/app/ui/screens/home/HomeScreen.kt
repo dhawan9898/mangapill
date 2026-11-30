@@ -79,6 +79,10 @@ fun HomeScreen(
     val favorites by remember { repository.bookmarkedManga() }.collectAsState(initial = emptyList())
     LaunchedEffect(history.firstOrNull()?.manga?.key) { state.refreshRecommendations(history.firstOrNull()?.manga?.key) }
     val savedKeys = remember(favorites) { favorites.map { it.key }.toSet() }
+    val notInterested by repository.prefs.notInterested.collectAsState()
+    val picked by repository.prefs.pickedGenres.collectAsState()
+    // Picks made on first launch re-order the genre rails straight away.
+    LaunchedEffect(picked) { if (picked.isNotEmpty()) state.refreshFavouriteGenres() }
 
     var peek by remember { mutableStateOf<Manga?>(null) }
     var showCategories by remember { mutableStateOf(false) }
@@ -179,8 +183,10 @@ fun HomeScreen(
             item(key = "mylist") { PosterRail("My List", favorites, onMangaSelect, { peek = it }) }
         }
         state.because?.let { rec ->
-            item(key = "because") {
-                PosterRail("Because you read ${rec.seed.title}", rec.items, onMangaSelect, { peek = it }, "More ${rec.genre} picked for you")
+            // "Not interested" titles leave the rail at once.
+            val items = rec.items.filter { it.key !in notInterested }
+            if (items.size >= 4) item(key = "because") {
+                PosterRail("Because you read ${rec.seed.title}", items, onMangaSelect, { peek = it }, "More ${rec.genre} picked for you")
             }
         }
         // The reader's favourite genres lead ("Because you like Fantasy"), then the usual order.

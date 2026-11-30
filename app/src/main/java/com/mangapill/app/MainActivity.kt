@@ -7,6 +7,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -38,6 +40,11 @@ import com.mangapill.app.ui.screens.library.LibraryScreen
 import com.mangapill.app.ui.screens.reader.DualModeReaderScreen
 import com.mangapill.app.ui.screens.settings.SettingsScreen
 import com.mangapill.app.ui.theme.MangapillTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.first
+import com.mangapill.app.ui.components.GenreOnboardingSheet
 
 class MainActivity : ComponentActivity() {
     // Back in front: pick up what other devices did. Leaving: send what was read here.
@@ -61,6 +68,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val theme by repository.prefs.theme.collectAsState()
             val clearGlass by repository.prefs.clearGlass.collectAsState()
+            val reduceMotion by repository.prefs.reduceMotion.collectAsState()
             MangapillTheme(theme = theme, clearGlass = clearGlass) {
                 val navController = rememberNavController()
                 val scope = rememberCoroutineScope()
@@ -75,15 +83,32 @@ class MainActivity : ComponentActivity() {
                     navController.navigateOnce(Routes.reader(e.manga.sourceId, e.manga.id, e.chapterId, e.chapterNumber))
                 }
 
+                // First launch with no history: which genres does the reader like? (Asked once.)
+                var askGenres by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    if (!repository.prefs.onboardingDone) {
+                        val empty = repository.historyEntries().first().isEmpty()
+                        if (empty) askGenres = true else repository.prefs.markOnboardingDone()
+                    }
+                }
+                if (askGenres) {
+                    GenreOnboardingSheet { picked ->
+                        if (picked.isNotEmpty()) repository.prefs.setPickedGenres(picked)
+                        repository.prefs.markOnboardingDone()
+                        askGenres = false
+                        homeState.refreshFavouriteGenres()
+                    }
+                }
+
                 AdaptiveAppScaffold(navController = navController) {
                     NavHost(
                         navController = navController,
                         startDestination = NavigationDestination.HOME.route,
                         // Tabs cross-fade; pushed screens spring in and scale away.
-                        enterTransition = { fadeIn(tween(220)) + scaleIn(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.96f) },
-                        exitTransition = { fadeOut(tween(160)) + scaleOut(tween(220), targetScale = 0.98f) },
-                        popEnterTransition = { fadeIn(tween(220)) + scaleIn(tween(260), initialScale = 0.98f) },
-                        popExitTransition = { fadeOut(tween(160)) + scaleOut(spring(stiffness = Spring.StiffnessMediumLow), targetScale = 0.94f) }
+                        enterTransition = { if (reduceMotion) EnterTransition.None else fadeIn(tween(220)) + scaleIn(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.96f) },
+                        exitTransition = { if (reduceMotion) ExitTransition.None else fadeOut(tween(160)) + scaleOut(tween(220), targetScale = 0.98f) },
+                        popEnterTransition = { if (reduceMotion) EnterTransition.None else fadeIn(tween(220)) + scaleIn(tween(260), initialScale = 0.98f) },
+                        popExitTransition = { if (reduceMotion) ExitTransition.None else fadeOut(tween(160)) + scaleOut(spring(stiffness = Spring.StiffnessMediumLow), targetScale = 0.94f) }
                     ) {
                         composable(NavigationDestination.HOME.route) {
                             HomeScreen(
@@ -111,8 +136,8 @@ class MainActivity : ComponentActivity() {
                                 navArgument("src") { type = NavType.StringType; defaultValue = "mangapill" },
                                 navArgument("id") { type = NavType.StringType; defaultValue = "" }
                             ),
-                            enterTransition = { slideInHorizontally(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) { it / 3 } + fadeIn(tween(220)) },
-                            popExitTransition = { slideOutHorizontally(tween(240)) { it / 3 } + fadeOut(tween(200)) }
+                            enterTransition = { if (reduceMotion) EnterTransition.None else slideInHorizontally(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) { it / 3 } + fadeIn(tween(220)) },
+                            popExitTransition = { if (reduceMotion) ExitTransition.None else slideOutHorizontally(tween(240)) { it / 3 } + fadeOut(tween(200)) }
                         ) { entry ->
                             val src = entry.arguments?.getString("src").orEmpty()
                             val id = entry.arguments?.getString("id").orEmpty()
