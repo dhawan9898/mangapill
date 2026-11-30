@@ -183,15 +183,16 @@ fun HomeScreen(
                 PosterRail("Because you read ${rec.seed.title}", rec.items, onMangaSelect, { peek = it }, "More ${rec.genre} picked for you")
             }
         }
-        listOf(
-            HomeRail.TOP_RATED, HomeRail.ACTION, HomeRail.ROMANCE, HomeRail.FANTASY,
-            HomeRail.COMEDY, HomeRail.ISEKAI, HomeRail.MANHWA, HomeRail.COMPLETED
-        ).forEach { r ->
+        // The reader's favourite genres lead ("Because you like Fantasy"), then the usual order.
+        val genreRails = listOf(HomeRail.ACTION, HomeRail.ROMANCE, HomeRail.FANTASY, HomeRail.COMEDY, HomeRail.ISEKAI)
+        val favourites = state.favouriteGenres.mapNotNull { slug -> genreRails.firstOrNull { it.seeAll?.genre == slug } }
+        (favourites + HomeRail.TOP_RATED + genreRails.filter { it !in favourites } + HomeRail.MANHWA + HomeRail.COMPLETED).forEach { r ->
             item(key = r.name) {
                 val items = rail(r)
                 // A rail that could not load is left out rather than shown empty.
                 if (state.rails[r] !is RailState.Failed) {
-                    PosterRail(r.title, items, onMangaSelect, { peek = it }, r.subtitle, r.seeAll?.let { f -> { openFiltered(f) } })
+                    val title = if (r in favourites) "Because you like ${r.title}" else r.title
+                    PosterRail(title, items, onMangaSelect, { peek = it }, r.subtitle, r.seeAll?.let { f -> { openFiltered(f) } })
                 }
             }
         }

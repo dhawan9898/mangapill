@@ -216,14 +216,16 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         val rows = db.historyDao().getHistoryRows().first()
         if (rows.isEmpty()) return null
 
+        // Weighted by how far each series was read and how recently (Taste), not just list order.
+        val now = System.currentTimeMillis()
+        val weighted = rows.take(20).map { it to Taste.readWeight(it.chapterNumber, it.lastReadAt, now) }
         val affinity = HashMap<String, Double>()
-        rows.take(20).forEachIndexed { i, row ->
-            genresOf(row.manga).forEach { g -> affinity[g] = (affinity[g] ?: 0.0) + 1.0 / (1 + i) }
-        }
+        weighted.forEach { (row, w) -> genresOf(row.manga).forEach { g -> affinity[g] = (affinity[g] ?: 0.0) + w } }
         val readKeys = rows.map { it.manga.id }.toSet()
         val readTitles = rows.map { normalize(it.manga.title) }.toSet()
 
-        for (row in rows.take(5)) {
+        // The series that say most about taste first (a binge last week before one opened once).
+        for ((row, _) in weighted.sortedByDescending { it.second }.take(5)) {
             val genre = genresOf(row.manga).maxByOrNull { affinity[it] ?: 0.0 } ?: continue
             val items = searchStream(SearchFilters(genre = genre), sourceId).last().items
                 .filter { it.key !in readKeys && normalize(it.title) !in readTitles }
@@ -232,6 +234,13 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
             }
         }
         return null
+    }
+
+    /** Genre slugs the reader reads most (weighted by Taste), strongest first; empty without history. */
+    suspend fun favouriteGenres(limit: Int = 3): List<String> {
+        val rows = db.historyDao().getHistoryRows().first()
+        val now = System.currentTimeMillis()
+        return Taste.genreAffinity(rows.take(20).map { genresOf(it.manga) to Taste.readWeight(it.chapterNumber, it.lastReadAt, now) }, limit)
     }
 
     private fun genresOf(entity: MangaEntity): List<String> =

@@ -62,6 +62,9 @@ class HomeState(
     val rails = mutableStateMapOf<HomeRail, RailState>()
     var because by mutableStateOf<Recommendation?>(null)
         private set
+    /** Genre slugs the reader reads most: their rails lead Home as "Because you like ...". */
+    var favouriteGenres by mutableStateOf<List<String>>(emptyList())
+        private set
     val homeList = LazyListState()
 
     val resultsGrid = LazyGridState()
@@ -78,6 +81,7 @@ class HomeState(
         started = true
         loadRail(HomeRail.POPULAR)
         scope.launch { because = runCatching { repository.becauseYouRead(null) }.getOrNull() }
+        scope.launch { favouriteGenres = runCatching { repository.favouriteGenres() }.getOrDefault(emptyList()) }
     }
 
     fun updateQuery(value: String) {
@@ -135,6 +139,7 @@ class HomeState(
         if (!started || previous == UNSET || previous == latestHistoryKey) return
         recommendationJob?.cancel()
         recommendationJob = scope.launch {
+            runCatching { repository.favouriteGenres() }.getOrNull()?.let { favouriteGenres = it }
             runCatching { repository.becauseYouRead(null) }.getOrNull()?.let { because = it }
         }
     }
