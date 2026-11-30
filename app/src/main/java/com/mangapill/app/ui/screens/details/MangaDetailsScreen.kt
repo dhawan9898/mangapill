@@ -92,6 +92,7 @@ import com.mangapill.app.ui.theme.TextSecondary
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import androidx.compose.material.icons.outlined.LiveTv
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -207,6 +208,13 @@ fun MangaDetailsScreen(
                                 contentDescription = if (bookmarked) "Remove from library" else "Add to library",
                                 onClick = { scope.launch { repository.toggleBookmark(m) } },
                                 active = bookmarked
+                            )
+                            // The anime of this title in AniStream (the sibling app), when installed.
+                            val ctx = androidx.compose.ui.platform.LocalContext.current
+                            GlassIconButton(
+                                icon = Icons.Outlined.LiveTv,
+                                contentDescription = "Watch the anime in AniStream",
+                                onClick = { com.mangapill.app.CrossApp.watchAnime(ctx, m.title) }
                             )
                         }
 

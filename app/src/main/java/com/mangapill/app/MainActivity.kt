@@ -62,9 +62,25 @@ class MainActivity : ComponentActivity() {
     }
 
 
+    /** A search asked for by a link (AniStream's "Read the manga"); consumed by the UI. */
+    private val linkSearch = mutableStateOf<String?>(null)
+    /** A chapter a link asked for (the home-screen widget). */
+    private val linkReader = mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        CrossApp.searchFrom(intent)?.let { linkSearch.value = it }
+        CrossApp.readerFrom(intent)?.let { linkReader.value = it }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            CrossApp.searchFrom(intent)?.let { linkSearch.value = it }
+            CrossApp.readerFrom(intent)?.let { linkReader.value = it }
+        }
 
         val repository = (application as MangapillApp).repository
 
@@ -84,6 +100,22 @@ class MainActivity : ComponentActivity() {
                 }
                 val continueReading: (HistoryEntry) -> Unit = { e ->
                     navController.navigateOnce(Routes.reader(e.manga.sourceId, e.manga.id, e.chapterId, e.chapterNumber))
+                }
+
+                // Opened from a link: show that search.
+                val pendingSearch by linkSearch
+                LaunchedEffect(pendingSearch) {
+                    val q = pendingSearch ?: return@LaunchedEffect
+                    homeState.searchFor(q)
+                    navController.navigateToTab(NavigationDestination.SEARCH)
+                    linkSearch.value = null
+                }
+
+                val pendingReader by linkReader
+                LaunchedEffect(pendingReader) {
+                    val route = pendingReader ?: return@LaunchedEffect
+                    navController.navigateOnce(route)
+                    linkReader.value = null
                 }
 
                 // First launch with no history: which genres does the reader like? (Asked once.)

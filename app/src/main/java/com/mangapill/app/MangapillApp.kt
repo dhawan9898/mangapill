@@ -34,6 +34,7 @@ class MangapillApp : Application(), ImageLoaderFactory {
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
         CrashLog.install(filesDir, version)
         startErrorReporting(version)
+        repository.onHistoryChanged = { ContinueReadingWidget.refresh(this) }
         // Remote kill switch for broken sources (data/RemoteSources.kt).
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
             com.mangapill.app.data.RemoteSources.refresh(repository.prefs)

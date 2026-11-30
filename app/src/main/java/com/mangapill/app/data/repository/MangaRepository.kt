@@ -530,7 +530,11 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
                 lastReadAt = history.lastReadAt
             )
         )
+        onHistoryChanged?.invoke()
     }
+
+    /** Called after reading progress is saved (the home-screen widget refreshes, throttled). */
+    var onHistoryChanged: (() -> Unit)? = null
 
     fun historyEntries(): Flow<List<HistoryEntry>> = db.historyDao().getHistoryRows().map { rows ->
         rows.map {
