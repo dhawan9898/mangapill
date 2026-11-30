@@ -83,6 +83,24 @@ class AppPrefs(context: Context) {
         sp.edit().putString(KEY_READER_MODE, mode.name).apply()
     }
 
+    private val _seriesReaderModes = MutableStateFlow(loadSeriesModes())
+    /** Reading mode chosen per series (manga key -> mode); a series without one uses [readerMode]. */
+    val seriesReaderModes: StateFlow<Map<String, ReaderMode>> = _seriesReaderModes.asStateFlow()
+
+    /** The reader's mode switch: remembered for this series, and the default for new ones. */
+    fun setSeriesReaderMode(key: String, mode: ReaderMode) {
+        val next = (_seriesReaderModes.value - key + (key to mode)).entries.toList().takeLast(300).associate { it.key to it.value }
+        _seriesReaderModes.value = next
+        sp.edit().putString(KEY_SERIES_MODES, next.entries.joinToString("\n") { "${it.key}=${it.value.name}" }).apply()
+        setReaderMode(mode)
+    }
+
+    private fun loadSeriesModes(): Map<String, ReaderMode> =
+        sp.getString(KEY_SERIES_MODES, null)?.split('\n')?.mapNotNull { line ->
+            val i = line.lastIndexOf('=')
+            if (i <= 0) null else ReaderMode.entries.firstOrNull { it.name == line.substring(i + 1) }?.let { line.substring(0, i) to it }
+        }?.toMap().orEmpty()
+
     private val _theme = MutableStateFlow(
         AppTheme.entries.firstOrNull { it.name == sp.getString(KEY_THEME, null) } ?: AppTheme.DARK
     )
@@ -205,6 +223,7 @@ class AppPrefs(context: Context) {
         const val KEY_PICKED_GENRES = "picked_genres"
         const val KEY_ONBOARDED = "onboarded"
         const val KEY_CHAPTER_MARKS = "chapter_marks"
+        const val KEY_SERIES_MODES = "series_reader_modes"
         const val MAX_NOT_INTERESTED = 400
         const val MAX_RECENTS = 8
     }

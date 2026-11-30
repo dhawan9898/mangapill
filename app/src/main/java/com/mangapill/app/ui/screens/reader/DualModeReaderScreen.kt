@@ -116,7 +116,11 @@ private fun ReaderContent(
     var servedBy by remember { mutableStateOf<String?>(null) }
     var reloadTick by remember { mutableIntStateOf(0) }
     // The mode is remembered across chapters and app restarts.
-    val readerMode by repository.prefs.readerMode.collectAsState()
+    val defaultMode by repository.prefs.readerMode.collectAsState()
+    val seriesModes by repository.prefs.seriesReaderModes.collectAsState()
+    val seriesKey = "$sourceId:$mangaId"
+    // A series keeps the mode chosen for it (a webtoon stays vertical, a manga right to left).
+    val readerMode = seriesModes[seriesKey] ?: defaultMode
     val keepScreenOn by repository.prefs.keepScreenOn.collectAsState()
     val tapToTurn by repository.prefs.tapToTurn.collectAsState()
     val paged = readerMode != ReaderMode.WEBTOON
@@ -194,7 +198,10 @@ private fun ReaderContent(
     var nextPrefetched by remember(chapterId) { mutableStateOf(false) }
     LaunchedEffect(currentPage, nextChapter?.id) {
         val next = nextChapter ?: return@LaunchedEffect
-        if (nextPrefetched || pages.isEmpty() || currentPage < pages.size - 3) return@LaunchedEffect
+        // At 80% of the chapter or three pages from its end, whichever comes first: long chapters
+        // start early enough for the next one to be ready.
+        val startAt = minOf(pages.size - 3, kotlin.math.ceil(pages.size * 0.8).toInt())
+        if (nextPrefetched || pages.isEmpty() || currentPage < startAt) return@LaunchedEffect
         nextPrefetched = true
         val nextPages = runCatching { repository.loadChapter(sourceId, mangaId, next.id, next.chapterNumber).pages }.getOrNull() ?: return@LaunchedEffect
         val loader = context.imageLoader
@@ -353,7 +360,7 @@ private fun ReaderContent(
                         .background(Color.White.copy(alpha = 0.15f))
                         .clickable {
                             zoom.reset()
-                            repository.prefs.setReaderMode(readerMode.next())
+                            repository.prefs.setSeriesReaderMode(seriesKey, readerMode.next())
                         }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
