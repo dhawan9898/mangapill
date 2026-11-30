@@ -46,9 +46,9 @@ class FlameComicsScraper : BaseScraper() {
         val seriesId = normalizeSeriesId(sourceMangaId)
         val doc = fetchDocument("/series/$seriesId")
 
-        var title = ""
+        val title: String
         var cover = ""
-        var synopsis = ""
+        val synopsis: String
         var status = MangaStatus.UNKNOWN
         val genres = ArrayList<String>()
 
@@ -69,7 +69,7 @@ class FlameComicsScraper : BaseScraper() {
             }
             val tags = seriesJson.optJSONArray("tags")
             if (tags != null) {
-                for (i in 0 until tags.length()) genres.add(tags.getString(i))
+                for (i in 0 until tags.length()) tags.optString(i).takeIf { it.isNotBlank() }?.let(genres::add)
             }
         } else {
             title = doc.selectFirst("title, meta[property=og:title]")?.let {
@@ -102,7 +102,7 @@ class FlameComicsScraper : BaseScraper() {
 
         if (chaptersArray != null && chaptersArray.length() > 0) {
             for (i in 0 until chaptersArray.length()) {
-                val ch = chaptersArray.getJSONObject(i)
+                val ch = chaptersArray.optJSONObject(i) ?: continue
                 val token = ch.optString("token")
                 if (token.isBlank()) continue
                 val numStr = ch.optString("chapter")
@@ -139,7 +139,7 @@ class FlameComicsScraper : BaseScraper() {
             }
         }
 
-        return chapters.sortedByDescending { it.chapterNumber }
+        return chapters.distinctBy { it.id }.sortedByDescending { it.chapterNumber }
     }
 
     override suspend fun getChapterPages(sourceChapterId: String): List<PageImage> {
@@ -159,7 +159,7 @@ class FlameComicsScraper : BaseScraper() {
                 val keys = imagesObj.keys().asSequence().mapNotNull { it.toIntOrNull() }.sorted().toList()
                 for (key in keys) {
                     val imgData = imagesObj.optJSONObject(key.toString())
-                    val imageName = imgData?.optString("name") ?: continue
+                    val imageName = imgData?.optString("name")?.takeIf { it.isNotBlank() } ?: continue
                     urls.add("$cdnHost/uploads/images/series/$seriesId/$token/$imageName")
                 }
             }

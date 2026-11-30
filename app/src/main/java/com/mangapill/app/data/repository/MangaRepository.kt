@@ -261,14 +261,16 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
      * source in their id ([MIRROR_PREFIX]) and open there.
      */
     suspend fun getChapterList(sourceId: String, mangaId: String, force: Boolean = false): List<Chapter> =
-        try {
-            onlineChapterList(sourceId, mangaId, force)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Offline / blocked: a title with downloaded chapters still lists them.
-            downloads?.savedChapterList(sourceId, mangaId) ?: throw e
-        }
+        uniqueChapters(
+            try {
+                onlineChapterList(sourceId, mangaId, force)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Offline / blocked: a title with downloaded chapters still lists them.
+                downloads?.savedChapterList(sourceId, mangaId) ?: throw e
+            }
+        )
 
     private suspend fun onlineChapterList(sourceId: String, mangaId: String, force: Boolean): List<Chapter> =
         cached("chapters:$sourceId:$mangaId", 10 * 60_000L, force) {
@@ -315,7 +317,8 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         cached("pages:$sourceId:$chapterId", 30 * 60_000L) {
             val pages = scraper(sourceId).getChapterPages(chapterId)
             if (pages.isEmpty()) throw ScraperException("This chapter has no pages")
-            pages
+            // The page number is the reader's list key: a repeated one would close the app.
+            pages.distinctBy { it.pageNumber }
         }
 
     /** Saves a chapter for offline reading (see [ChapterDownloads]); progress shows up in `downloads.states`. */

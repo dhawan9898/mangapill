@@ -2,7 +2,6 @@ package com.mangapill.app.data.repository
 
 import com.mangapill.app.data.model.Manga
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertSame
 import org.junit.Test
 
 class SourceMergeTest {
@@ -16,9 +15,24 @@ class SourceMergeTest {
     }
 
     @Test
-    fun aSingleSourceIsReturnedAsIs() {
-        val only = listOf(m("A", "x"), m("A", "x")) // not de-duplicated: nothing to compare against
-        assertSame(only, interleaveSources(listOf(only)))
+    fun aSingleSourceKeepsItsOrderButLosesRepeatedEntries() {
+        // The same entry twice would be the same lazy-list key twice: a crash on screen.
+        val only = listOf(m("A", "x"), m("B", "x"), m("A", "x"))
+        assertEquals(listOf("A", "B"), interleaveSources(listOf(only)).map { it.title })
+    }
+
+    @Test
+    fun repeatedKeysAcrossListsAndBlankNamesAreHandled() {
+        val a = listOf(m("!!!", "x"), m("A", "x"))
+        val b = listOf(m("???", "y"), m("A", "x"))
+        // Two symbol-only titles are different titles; the second "A" from x is the same entry.
+        assertEquals(listOf("x/!!!", "y/???", "x/A"), interleaveSources(listOf(a, b)).map { it.id })
+    }
+
+    @Test
+    fun chapterListsLoseRepeatedIds() {
+        val c = { id: String, n: Float -> com.mangapill.app.data.model.Chapter(id, "m", n) }
+        assertEquals(listOf("1", "2"), uniqueChapters(listOf(c("1", 1f), c("2", 2f), c("1", 1f))).map { it.id })
     }
 
     @Test

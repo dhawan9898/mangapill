@@ -85,15 +85,16 @@ class MangaDexScraper : BaseScraper() {
             )
             val data = json.optJSONArray("data") ?: JSONArray()
             for (i in 0 until data.length()) {
-                val ch = data.getJSONObject(i)
-                val attrs = ch.getJSONObject("attributes")
+                val ch = data.optJSONObject(i) ?: continue
+                val chapterId = ch.optString("id").takeIf { it.isNotBlank() } ?: continue
+                val attrs = ch.optJSONObject("attributes") ?: continue
                 if (attrs.optStringOrNull("externalUrl") != null || attrs.optInt("pages", 0) == 0) continue
                 val numberText = attrs.optStringOrNull("chapter")
-                val key = numberText ?: ch.getString("id")
+                val key = numberText ?: chapterId
                 if (byNumber.containsKey(key)) continue // several scanlation groups: keep the first
                 val title = attrs.optStringOrNull("title")
                 byNumber[key] = Chapter(
-                    id = ch.getString("id"),
+                    id = chapterId,
                     mangaId = sourceMangaId,
                     chapterNumber = numberText?.toFloatOrNull() ?: 0f,
                     title = title ?: if (numberText == null) "Oneshot" else null,
@@ -126,7 +127,9 @@ class MangaDexScraper : BaseScraper() {
 
     internal fun parseMangaList(json: JSONObject): List<Manga> {
         val data = json.optJSONArray("data") ?: return emptyList()
-        return (0 until data.length()).map { parseManga(data.getJSONObject(it)) }
+        // One malformed entry must not cost the whole list.
+        return (0 until data.length()).mapNotNull { i -> data.optJSONObject(i)?.let { runCatching { parseManga(it) }.getOrNull() } }
+            .distinctBy { it.id }
     }
 
     internal fun parseManga(obj: JSONObject): Manga {

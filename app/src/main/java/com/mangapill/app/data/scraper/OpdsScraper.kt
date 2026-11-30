@@ -163,7 +163,11 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
 
     override suspend fun getChapterPages(sourceChapterId: String): List<PageImage> = when {
         sourceChapterId.startsWith("p:") -> {
-            val count = sourceChapterId.removePrefix("p:").substringBefore(':').toInt()
+            // Ids come back from history and other devices: a damaged one fails, it does not crash,
+            // and an absurd page count from a broken server cannot allocate millions of pages.
+            val count = sourceChapterId.removePrefix("p:").substringBefore(':').toIntOrNull()
+                ?.takeIf { it in 1..MAX_STREAMED_PAGES }
+                ?: throw ScraperException("This book has no readable pages")
             val template = sourceChapterId.removePrefix("p:").substringAfter(':')
             (0 until count).map { PageImage(pageNumber = it + 1, imageUrl = OpdsParser.pageUrl(template, it), referer = null) }
         }
@@ -233,6 +237,7 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
         private const val ROOT_TTL_MS = 5 * 60_000L
         private const val MAX_PAGES = 50
         private const val MAX_CHILD_FEEDS = 40
+        private const val MAX_STREAMED_PAGES = 5_000
 
         // Komga, Kavita, Stump and Codex name their root entries this way.
         private val POPULAR_HINTS = listOf("all series", "popular", "series", "browse", "all", "librar")

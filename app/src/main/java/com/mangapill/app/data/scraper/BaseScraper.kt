@@ -17,6 +17,7 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.FormBody
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -106,6 +107,9 @@ abstract class BaseScraper {
         form: Map<String, String>? = null
     ): String {
         val fullUrl = absolute(url)
+        // A malformed address (a scraped href, a typo in an OPDS server URL) makes OkHttp throw
+        // IllegalArgumentException, which is not an IOException: fail like any other bad request.
+        if (fullUrl.toHttpUrlOrNull() == null) throw ScraperException("$sourceName: invalid address")
         var lastError: Exception? = null
 
         for (attempt in 1..maxRetries) {
