@@ -33,8 +33,12 @@ data class Palette(
     val selectBorder: Color,
     /** Off switch track and empty progress tracks (--track-bg). */
     val track: Color,
-    /** Faint red glow at the top of the page. */
-    val glowAlpha: Float
+    /** Faint glow at the top of the page. */
+    val glowAlpha: Float,
+    /** Theme accent (--accent-primary / --accent-secondary / --accent-soft): red, sky blue on Slate. */
+    val accent: Color = Color(0xFFE50914),
+    val accentSecondary: Color = Color(0xFFFF3B45),
+    val accentSoft: Color = Color(0x24E50914)
 )
 
 val DarkPalette = Palette(
@@ -48,13 +52,15 @@ val DarkPalette = Palette(
 
 val OledPalette = DarkPalette.copy(
     background = Color(0xFF000000), surface = Color(0xFF0A0A0E), card = Color(0xFF14141C),
-    chrome = Color(0xF2000000), border = Color(0x1CFFFFFF), glowAlpha = 0.07f
+    chrome = Color(0xF2000000), border = Color(0x1CFFFFFF), glowAlpha = 0.07f,
+    accent = Color(0xFFFF1F29), accentSecondary = Color(0xFFFF4D55), accentSoft = Color(0x29FF1F29)
 )
 
 val SlatePalette = DarkPalette.copy(
     background = Color(0xFF0A1120), surface = Color(0xFF131E33), card = Color(0xFF1E2E4D),
     textPrimary = Color(0xFFF8FAFC), textSecondary = Color(0xFF94A3B8), textMuted = Color(0xFF64748B),
-    chrome = Color(0xE60E1629), border = Color(0x1AFFFFFF), glowAlpha = 0.08f
+    chrome = Color(0xE60E1629), border = Color(0x1AFFFFFF), glowAlpha = 0.08f,
+    accent = Color(0xFF38BDF8), accentSecondary = Color(0xFF818CF8), accentSoft = Color(0x2938BDF8)
 )
 
 val LightPalette = Palette(
@@ -99,9 +105,10 @@ val Surface: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.
 /** Text and icons drawn over cover art and its dark scrim: always white. */
 val OnImage = Color(0xFFFFFFFF)
 
-val PurpleAccent = Color(0xFFE50914)
+/** The theme's accent; follows the theme like --accent-primary in the web apps. */
+val PurpleAccent: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.accent
 val PurpleAccentDark = Color(0xFFB20710)
-val IndigoAccent = Color(0xFFFF3B45)
+val IndigoAccent: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.accentSecondary
 
 val AmberRating = Color(0xFFFFB800)
 val EmeraldStatus = Color(0xFF10B981)
@@ -111,6 +118,6 @@ val CyanAccent = Color(0xFFFF3B45)
 val PinkAccent = Color(0xFFF59E0B)
 
 /** Tinted square behind a setting's icon (--accent-soft). */
-val AccentSoft = Color(0x24E50914)
+val AccentSoft: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.accentSoft
 /** iOS-style "on" switch track, as in the other two apps. */
 val ToggleOn = Color(0xFF34C759)

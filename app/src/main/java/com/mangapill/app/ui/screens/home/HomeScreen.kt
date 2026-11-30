@@ -19,7 +19,12 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import com.mangapill.app.ui.theme.PurpleAccent
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +63,7 @@ import kotlinx.coroutines.launch
  * MangaDex lists (latest, top rated, genres, manhwa, completed). Each rail loads when it scrolls
  * into view and stays loaded, so coming back to Home is instant.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     state: HomeState,
@@ -94,6 +100,17 @@ fun HomeScreen(
         return (state.rails[r] as? RailState.Ready)?.items
     }
 
+    // Pull down from the top to reload every rail, like CineStream's Home. The rows stay on screen
+    // while they reload (HomeState.refreshHome), so only the bubble shows that work is going on.
+    val pull = rememberPullToRefreshState()
+    if (pull.isRefreshing) {
+        LaunchedEffect(Unit) { state.refreshHome() }
+    }
+    LaunchedEffect(state.refreshing) {
+        if (state.refreshing) pull.startRefresh() else pull.endRefresh()
+    }
+
+    Box(Modifier.fillMaxSize().nestedScroll(pull.nestedScrollConnection)) {
     LazyColumn(
         state = state.homeList,
         contentPadding = PaddingValues(bottom = bottomContentPadding()),
@@ -178,6 +195,14 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    PullToRefreshContainer(
+        state = pull,
+        modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding(),
+        containerColor = PurpleAccent,
+        contentColor = Color.White
+    )
     }
 
     if (showCategories) {

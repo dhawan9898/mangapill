@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 
 /**
@@ -138,26 +139,52 @@ class HomeState(
         }
     }
 
-    /** Loads [rail] unless it is loaded or loading already ([force]: load it again). */
-    fun loadRail(rail: HomeRail, force: Boolean = false) {
+    private val railJobs = HashMap<HomeRail, Job>()
+
+    /** True while a pull to refresh is reloading the rails (drives the refresh indicator). */
+    var refreshing by mutableStateOf(false)
+        private set
+
+    /**
+     * Loads [rail] unless it is loaded or loading already ([force]: load it again).
+     * A forced reload keeps the rail's current titles on screen until the new ones arrive, and keeps
+     * them if the reload fails, so refreshing never blanks a rail that was working. A newer load of
+     * the same rail cancels the older one, so a slow earlier answer cannot overwrite a fresher one.
+     */
+    fun loadRail(rail: HomeRail, force: Boolean = false): Job? {
         val current = rails[rail]
-        if (!force && (current is RailState.Ready || current is RailState.Loading)) return
-        rails[rail] = RailState.Loading
-        scope.launch {
-            rails[rail] = try {
+        if (!force && (current is RailState.Ready || current is RailState.Loading)) return null
+        if (current !is RailState.Ready) rails[rail] = RailState.Loading
+        railJobs[rail]?.cancel()
+        val job = scope.launch {
+            val next = try {
                 RailState.Ready(repository.homeRail(rail, force))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 RailState.Failed(ErrorText.describe(e))
             }
+            if (next is RailState.Failed && rails[rail] is RailState.Ready) return@launch
+            rails[rail] = next
         }
+        railJobs[rail] = job
+        job.invokeOnCompletion { if (railJobs[rail] === job) railJobs.remove(rail) }
+        return job
     }
 
     /** Pull to refresh / Try again: every rail that was shown loads again. */
     fun refreshHome() {
-        rails.keys.toList().forEach { loadRail(it, force = true) }
-        if (HomeRail.POPULAR !in rails) loadRail(HomeRail.POPULAR, force = true)
+        if (refreshing) return
+        val targets = (rails.keys + HomeRail.POPULAR).toSet()
+        refreshing = true
+        scope.launch {
+            try {
+                targets.mapNotNull { loadRail(it, force = true) }.joinAll()
+                runCatching { repository.becauseYouRead(null) }.getOrNull()?.let { because = it }
+            } finally {
+                refreshing = false
+            }
+        }
     }
 
     private fun runSearch(debounce: Boolean) {

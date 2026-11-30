@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.mangapill.app.ui.theme.OledBackground
@@ -39,7 +40,10 @@ val IridescentBorder = Brush.linearGradient(listOf(Color(0x24FFFFFF), Color(0x0F
 private val LightRim = Brush.linearGradient(listOf(Color(0x1F0F172A), Color(0x0F0F172A), Color(0x1A0F172A)))
 private val ClearRim = Brush.linearGradient(listOf(Color(0x66FFFFFF), Color(0x33FFFFFF), Color(0x52FFFFFF)))
 
-val BrandGradient = Brush.linearGradient(listOf(Color(0xFFFF3B45), PurpleAccent))
+/** The accent gradient (--accent-gradient): follows the theme's accent. */
+val BrandGradient: Brush
+    @Composable @ReadOnlyComposable
+    get() = LocalPalette.current.let { Brush.linearGradient(listOf(it.accentSecondary, it.accent)) }
 
 /**
  * "Liquid glass" surface: a translucent fill (lighter at the top, like light hitting a curved pane),
@@ -83,6 +87,7 @@ fun Modifier.liquidGlass(
 @Composable
 fun LiquidBackground(modifier: Modifier = Modifier) {
     val glow = LocalPalette.current.glowAlpha
+    val accent = PurpleAccent
     Box(
         modifier
             .fillMaxSize()
@@ -94,7 +99,7 @@ fun LiquidBackground(modifier: Modifier = Modifier) {
                     val c = Offset(x, y)
                     drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), center = c, radius = r), r, c)
                 }
-                blob(PurpleAccent.copy(alpha = glow), w * 0.5f, -h * 0.02f, w * 1.1f)
+                blob(accent.copy(alpha = glow), w * 0.5f, -h * 0.02f, w * 1.1f)
             }
     )
 }
