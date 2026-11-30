@@ -11,9 +11,6 @@ import android.text.format.DateUtils
 import android.view.View
 import android.widget.RemoteViews
 import com.mangapill.app.data.local.AppDatabase
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -26,12 +23,13 @@ class ContinueReadingWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         val pending = goAsync()
         scope.launch {
-            try { render(context, manager, ids) } finally { pending.finish() }
+            // A throw in a widget's coroutine would crash the whole app process.
+            try { runCatching { render(context, manager, ids) } } finally { pending.finish() }
         }
     }
 
     companion object {
-        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val scope = com.mangapill.app.data.appScope("widget")
         private const val THROTTLE_MS = 20_000L
         @Volatile private var lastRefresh = 0L
         private val ROWS = listOf(
@@ -42,6 +40,10 @@ class ContinueReadingWidget : AppWidgetProvider() {
 
         /** Re-renders every placed widget; at most every 20 s unless [force] (progress saves per page). */
         fun refresh(context: Context, force: Boolean = false) {
+            runCatching { refreshNow(context, force) }
+        }
+
+        private fun refreshNow(context: Context, force: Boolean) {
             val now = System.currentTimeMillis()
             if (!force && now - lastRefresh < THROTTLE_MS) return
             lastRefresh = now

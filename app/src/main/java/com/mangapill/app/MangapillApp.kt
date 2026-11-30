@@ -36,7 +36,7 @@ class MangapillApp : Application(), ImageLoaderFactory {
         startErrorReporting(version)
         repository.onHistoryChanged = { ContinueReadingWidget.refresh(this) }
         // Remote kill switch for broken sources (data/RemoteSources.kt).
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+        com.mangapill.app.data.appScope("remote-config").launch {
             com.mangapill.app.data.RemoteSources.refresh(repository.prefs)
         }
     }

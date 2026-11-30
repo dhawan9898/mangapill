@@ -1,10 +1,8 @@
 package com.mangapill.app.data
 
 import com.mangapill.app.data.sync.KeyValueStore
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -51,7 +49,7 @@ object ErrorReporter {
     private val seen = HashMap<String, JSONObject>()
     private var sentThisSession = 0
     private val sessionId = UUID.randomUUID().toString().replace("-", "").take(20)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = appScope("errors", report = false)
     private val sending = Mutex()
     private var flushJob: Job? = null
 

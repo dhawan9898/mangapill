@@ -5,10 +5,7 @@ import com.mangapill.app.data.model.Chapter
 import com.mangapill.app.data.model.PageImage
 import com.mangapill.app.data.scraper.BaseScraper
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,7 +37,7 @@ sealed interface DownloadState {
  * The title's chapter list is saved next to them, so the title still opens without a connection.
  */
 class ChapterDownloads(private val root: File, private val client: OkHttpClient = BaseScraper.sharedClient) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = com.mangapill.app.data.appScope("downloads")
     private val jobs = ConcurrentHashMap<String, Job>()
     // Two chapters at a time: "download all" must not open hundreds of connections to one site.
     private val slots = Semaphore(2)

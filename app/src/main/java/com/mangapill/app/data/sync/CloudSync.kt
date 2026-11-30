@@ -1,10 +1,8 @@
 package com.mangapill.app.data.sync
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -62,7 +60,7 @@ class CloudSync(
 ) {
     private val base = url.trimEnd('/')
     private val configured = base.startsWith("https://") && publicKey.length > 20
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = com.mangapill.app.data.appScope("sync", kotlinx.coroutines.Dispatchers.Default)
     private val lock = Mutex()
     private var pending: Job? = null
     @Volatile private var applying = false

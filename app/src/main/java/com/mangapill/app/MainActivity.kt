@@ -1,6 +1,7 @@
 package com.mangapill.app
 
 import android.os.Bundle
+import androidx.lifecycle.withResumed
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -106,16 +107,17 @@ class MainActivity : ComponentActivity() {
                 val pendingSearch by linkSearch
                 LaunchedEffect(pendingSearch) {
                     val q = pendingSearch ?: return@LaunchedEffect
-                    homeState.searchFor(q)
-                    navController.navigateToTab(NavigationDestination.SEARCH)
                     linkSearch.value = null
+                    homeState.searchFor(q)
+                    // On a cold start the graph may not be set and the first screen not yet resumed.
+                    navController.whenReady { navigateToTab(NavigationDestination.SEARCH) }
                 }
 
                 val pendingReader by linkReader
                 LaunchedEffect(pendingReader) {
                     val route = pendingReader ?: return@LaunchedEffect
-                    navController.navigateOnce(route)
                     linkReader.value = null
+                    navController.whenReady { navigate(route) }
                 }
 
                 // First launch with no history: which genres does the reader like? (Asked once.)
@@ -234,6 +236,23 @@ class MainActivity : ComponentActivity() {
         nav.navigateOnce(Routes.reader(src, manga, chapter.id, chapter.chapterNumber)) {
             if (currentId != null) popUpTo(currentId) { inclusive = true }
         }
+    }
+}
+
+/**
+ * Runs [action] once the graph is set and the current screen is resumed: a link that opens the app
+ * from cold (widget row, sibling app) arrives before either. A link that matches no destination
+ * (another app can send any mangapill:// link) is ignored rather than crashing.
+ */
+private suspend fun NavHostController.whenReady(action: NavHostController.() -> Unit) {
+    val entry = currentBackStackEntryFlow.first()
+    entry.lifecycle.withResumed { }
+    try {
+        action()
+    } catch (e: IllegalArgumentException) {
+        com.mangapill.app.data.ErrorReporter.report("link", e.message ?: "Link navigation failed", e)
+    } catch (e: IllegalStateException) {
+        com.mangapill.app.data.ErrorReporter.report("link", e.message ?: "Link navigation failed", e)
     }
 }
 
