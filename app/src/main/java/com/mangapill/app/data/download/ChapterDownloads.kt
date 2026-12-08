@@ -195,7 +195,7 @@ class ChapterDownloads(private val root: File, private val client: OkHttpClient 
         private const val INDEX = "pages"
         private const val CHAPTERS = "chapters.json"
 
-        private fun pageName(number: Int) = "%04d".format(number)
+        private fun pageName(number: Int) = "%04d".format(java.util.Locale.ROOT, number)
 
         private fun hash(text: String): String =
             MessageDigest.getInstance("SHA-1").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }.take(24)
