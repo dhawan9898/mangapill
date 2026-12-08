@@ -258,7 +258,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         val rows = db.historyDao().getHistoryRows().first()
         val readUpTo = rows.associate { it.manga.id to it.chapterNumber }
         val library = db.bookmarkDao().getBookmarkedMangas().first().map { it.toManga() }
-        val followed = (rows.map { it.manga.toManga() } + library).distinctBy { it.key }.filter { it.key in readUpTo }.take(limit)
+        val followed = dedupeSeries((rows.map { it.manga.toManga() } + library).distinctBy { it.key }, { it }, { 0L }).filter { it.key in readUpTo }.take(limit)
         val marks = prefs.chapterMarks().toMutableMap()
         val found = ArrayList<Pair<Manga, Int>>()
         for (m in followed) {
@@ -356,7 +356,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val fallback = db.mangaDao().getRecentManga(rail.limit).map { it.toManga() }
+            val fallback = dedupeSeries(db.mangaDao().getRecentManga(rail.limit * 3).map { it.toManga() }, { it }, { 0L }).take(rail.limit)
             if (fallback.isNotEmpty()) fallback else throw e
         }
 
@@ -537,9 +537,11 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
     var onHistoryChanged: (() -> Unit)? = null
 
     fun historyEntries(): Flow<List<HistoryEntry>> = db.historyDao().getHistoryRows().map { rows ->
-        rows.map {
-            HistoryEntry(it.manga.toManga(), it.chapterId, it.chapterNumber, it.lastReadPage, it.scrollPercentage, it.lastReadAt)
-        }
+        // The same series read from two sources is one entry: the one read last.
+        dedupeSeries(
+            rows.map { HistoryEntry(it.manga.toManga(), it.chapterId, it.chapterNumber, it.lastReadPage, it.scrollPercentage, it.lastReadAt) },
+            { it.manga }, { it.lastReadAt }
+        )
     }
 
     suspend fun clearHistory() = quietly { db.historyDao().clearHistory() }
@@ -565,7 +567,12 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         }
     }
 
-    fun bookmarkedManga(): Flow<List<Manga>> = db.bookmarkDao().getBookmarkedMangas().map { list -> list.map { it.toManga() } }
+    /** My List, newest first; a series saved from two sources shows once (the one saved last). */
+    fun bookmarkedManga(): Flow<List<Manga>> = db.bookmarkDao().getBookmarkedMangas().map { list ->
+        // The query is ordered by when each was saved, so the earlier entry is the more recent.
+        val ranked = list.map { it.toManga() }
+        dedupeSeries(ranked.withIndex().toList(), { it.value }, { (ranked.size - it.index).toLong() }).map { it.value }
+    }
 
     // --- Mapping --------------------------------------------------------------------------------
 
