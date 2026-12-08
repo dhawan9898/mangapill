@@ -184,7 +184,9 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
                     val merged = interleave(healthy.mapNotNull { answered[it.sourceId] })
                     send(SourceResults(merged, pending, failures.toList()))
                     if (pending == 0 && answered.isNotEmpty()) {
-                        cachePut(cacheKey, merged)
+                        // A partial answer (a source failed or timed out) is shown but not cached, so the
+                        // next identical search asks again instead of repeating the gap for minutes.
+                        if (failures.isEmpty()) cachePut(cacheKey, merged)
                         persist(merged)
                     }
                 }
@@ -254,7 +256,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
      * Series the reader follows (library and recent reading) with chapters out since they caught up,
      * newest reading first. Uses the cached chapter lists; at most [limit] series are checked.
      */
-    suspend fun newChapters(limit: Int = 12): List<Pair<Manga, Int>> {
+    suspend fun newChapters(limit: Int = 12): List<Pair<Manga, Int>> = newChaptersLock.withLock {
         val rows = db.historyDao().getHistoryRows().first()
         val readUpTo = rows.associate { it.manga.id to it.chapterNumber }
         val library = db.bookmarkDao().getBookmarkedMangas().first().map { it.toManga() }
@@ -269,8 +271,11 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
             if (count > 0) found += m to count
         }
         prefs.setChapterMarks(marks)
-        return found
+        found
     }
+
+    /** Start-up and pull-to-refresh can both check: two runs would overwrite each other's marks. */
+    private val newChaptersLock = Mutex()
 
     /** Genre slugs the reader reads most (weighted by Taste), strongest first; empty without history. */
     suspend fun favouriteGenres(limit: Int = 3): List<String> {
@@ -292,7 +297,8 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
             // Keep the cover we already know if the details page did not expose one.
             val known = db.mangaDao().getMangaById("$sourceId:$mangaId")
             val merged = if (details.coverImage.isBlank() && known != null) details.copy(coverImage = known.coverImage) else details
-            db.mangaDao().insertManga(merged.toEntity())
+            // Fresh details are still good if the local copy cannot be written.
+            persist(listOf(merged))
             merged
         } catch (e: CancellationException) {
             throw e
