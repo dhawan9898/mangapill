@@ -60,4 +60,12 @@ class SourceMergeTest {
         assertEquals(emptyList<Manga>(), interleaveSources(listOf(emptyList(), emptyList())))
         assertEquals(listOf("B1", "B2"), interleaveSources(listOf(emptyList(), listOf(m("B1", "b"), m("B2", "b")))).map { it.title })
     }
+
+    @Test
+    fun theSameSeriesFromTwoSourcesKeepsTheMostRecentlyUpdated() {
+        data class Row(val manga: Manga, val at: Long)
+        val rows = listOf(Row(m("Solo Leveling", "x"), 5), Row(m("Other", "x"), 4), Row(m("solo-leveling", "y"), 9), Row(m("!!!", "x"), 1), Row(m("???", "y"), 2))
+        val out = dedupeSeries(rows, { it.manga }, { it.at })
+        assertEquals(listOf("Other", "solo-leveling", "!!!", "???"), out.map { it.manga.title })
+    }
 }

@@ -37,3 +37,29 @@ internal fun interleaveSources(lists: List<List<Manga>>): List<Manga> {
 
 /** A chapter list without repeated ids (they are the item keys of the chapter list on screen). */
 internal fun uniqueChapters(chapters: List<Chapter>): List<Chapter> = chapters.distinctBy { it.id }
+
+/**
+ * One entry per series: of the entries that share a [Manga.key], or a title ([normalizeTitle]; the
+ * same series saved from two sources), the one with the highest [stamp] (most recently updated)
+ * survives. Order is kept. A title with no letters or digits has no name to compare and is only
+ * matched by key.
+ */
+internal fun <T> dedupeSeries(items: List<T>, manga: (T) -> Manga, stamp: (T) -> Long): List<T> {
+    val best = HashMap<String, T>()
+    val ids = ArrayList<String>(items.size)
+    for (item in items) {
+        val m = manga(item)
+        val name = normalizeTitle(m.title)
+        val id = if (name.isNotEmpty()) "t:$name" else "k:${m.key}"
+        ids += id
+        val current = best[id]
+        if (current == null || stamp(item) > stamp(current)) best[id] = item
+    }
+    val emitted = HashSet<String>()
+    val out = ArrayList<T>(best.size)
+    for ((i, item) in items.withIndex()) {
+        // The winner keeps its own position in the list.
+        if (best[ids[i]] === item && emitted.add(ids[i])) out.add(item)
+    }
+    return out
+}
