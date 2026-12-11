@@ -4,7 +4,12 @@ import com.mangapill.app.data.model.Chapter
 import com.mangapill.app.data.model.Manga
 
 /** Lower-case letters and digits only, so "Solo Leveling!" and "solo-leveling" compare equal. */
-internal fun normalizeTitle(title: String): String = title.lowercase().filter { it.isLetterOrDigit() }
+internal fun normalizeTitle(title: String): String {
+    // "Solo Leveling (Official)" and "Solo Leveling [Manhwa]" are the same series as "Solo Leveling".
+    val bare = title.replace(Regex("[(\\[{][^)\\]}]*[)\\]}]"), " ")
+    val name = bare.lowercase().filter { it.isLetterOrDigit() }
+    return name.ifEmpty { title.lowercase().filter { it.isLetterOrDigit() } }
+}
 
 /**
  * Round-robin merge of the lists several sources returned, so every source is represented near the
@@ -12,10 +17,10 @@ internal fun normalizeTitle(title: String): String = title.lowercase().filter { 
  *
  * Entries with the same [Manga.key] are always dropped, a single source included: the key is the
  * item key of the lazy grids and rows that show these lists, and a repeated key closes the app.
- * One source may list two different titles with the same name, so within a source only the key counts.
+ * The same title twice in one source is dropped too: it shows as a duplicate card (and used to
+ * vanish only once a second source answered, making the list jump).
  */
 internal fun interleaveSources(lists: List<List<Manga>>): List<Manga> {
-    if (lists.size == 1) return lists[0].distinctBy { it.key }
     val out = ArrayList<Manga>()
     val keys = HashSet<String>()
     val titles = HashSet<String>()

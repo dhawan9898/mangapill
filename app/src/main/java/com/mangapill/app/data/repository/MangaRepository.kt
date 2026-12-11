@@ -357,7 +357,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         try {
             cached("home:${rail.name}", 20 * 60_000L, force) {
                 val dex = SourceRegistry["mangadex"] as? MangaDexScraper ?: throw ScraperException("MangaDex is not available")
-                dex.list(rail.query(), rail.limit).also { persist(it) }
+                interleaveSources(listOf(dex.list(rail.query(), rail.limit))).also { persist(it) }
             }
         } catch (e: CancellationException) {
             throw e

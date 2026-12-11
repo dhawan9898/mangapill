@@ -100,7 +100,8 @@ class MainActivity : ComponentActivity() {
                     navController.navigateOnce(Routes.reader(m.sourceId, m.id, ch.id, ch.chapterNumber))
                 }
                 val continueReading: (HistoryEntry) -> Unit = { e ->
-                    navController.navigateOnce(Routes.reader(e.manga.sourceId, e.manga.id, e.chapterId, e.chapterNumber))
+                    // Opens the series page (with its own Continue button), not the chapter itself.
+                    openManga(e.manga)
                 }
 
                 // Opened from a link: show that search.
