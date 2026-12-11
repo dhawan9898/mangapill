@@ -68,4 +68,11 @@ class SourceMergeTest {
         val out = dedupeSeries(rows, { it.manga }, { it.at })
         assertEquals(listOf("Other", "solo-leveling", "!!!", "???"), out.map { it.manga.title })
     }
+
+    @Test
+    fun sameTitleTwiceInOneSourceAndBracketedSuffixesCountAsOne() {
+        val only = listOf(m("Solo Leveling", "x").copy(id = "1"), m("Solo Leveling (Official)", "x").copy(id = "2"), m("Berserk", "x"))
+        assertEquals(listOf("Solo Leveling", "Berserk"), interleaveSources(listOf(only)).map { it.title })
+        assertEquals("official", normalizeTitle("(Official)"))
+    }
 }

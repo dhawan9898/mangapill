@@ -206,7 +206,7 @@ fun HomeScreen(
         }
         // The reader's favourite genres lead ("Because you like Fantasy"), then the usual order.
         val genreRails = listOf(HomeRail.ACTION, HomeRail.ROMANCE, HomeRail.FANTASY, HomeRail.COMEDY, HomeRail.ISEKAI)
-        val favourites = state.favouriteGenres.mapNotNull { slug -> genreRails.firstOrNull { it.seeAll?.genre == slug } }
+        val favourites = state.favouriteGenres.mapNotNull { slug -> genreRails.firstOrNull { it.seeAll?.genre == slug } }.distinct()
         (favourites + HomeRail.TOP_RATED + genreRails.filter { it !in favourites } + HomeRail.MANHWA + HomeRail.COMPLETED).forEach { r ->
             item(key = r.name) {
                 val items = rail(r)
