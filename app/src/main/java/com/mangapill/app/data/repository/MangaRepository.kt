@@ -236,7 +236,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         val weighted = rows.take(20).map { it to Taste.readWeight(it.chapterNumber, it.lastReadAt, now) }
         val affinity = HashMap<String, Double>()
         weighted.forEach { (row, w) -> genresOf(row.manga).forEach { g -> affinity[g] = (affinity[g] ?: 0.0) + w } }
-        val readKeys = rows.map { it.manga.key }.toSet()
+        val readKeys = rows.map { it.manga.toManga().key }.toSet()
         val readTitles = rows.map { normalize(it.manga.title) }.toSet()
 
         // The series that say most about taste first (a binge last week before one opened once).
