@@ -104,12 +104,20 @@ data class Bookmark(
     val addedAt: Long = System.currentTimeMillis()
 )
 
-enum class BookmarkStatus {
-    READING,
-    PLAN_TO_READ,
-    COMPLETED,
-    ON_HOLD,
-    DROPPED
+/** A library category. The names are stored and synced: do not rename them. */
+enum class BookmarkStatus(val label: String) {
+    READING("Reading"),
+    PLAN_TO_READ("Planned"),
+    COMPLETED("Completed"),
+    DROPPED("Dropped");
+
+    /** Whether new chapters of a title in this category are looked for. */
+    val followed: Boolean get() = this == READING || this == PLAN_TO_READ
+
+    companion object {
+        /** Anything unknown counts as being read, as every saved title did before there were categories. */
+        fun of(name: String): BookmarkStatus = entries.firstOrNull { it.name == name } ?: READING
+    }
 }
 
 enum class ReaderMode(val label: String) {

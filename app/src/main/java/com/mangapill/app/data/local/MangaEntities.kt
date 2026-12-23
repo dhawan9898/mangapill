@@ -1,5 +1,6 @@
 package com.mangapill.app.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.PrimaryKey
@@ -69,7 +70,37 @@ data class ReadMarkEntity(
 data class BookmarkEntity(
     @PrimaryKey val mangaId: String,
     val status: String,
-    val addedAt: Long
+    val addedAt: Long,
+    /** When the category was last changed; 0 for one never changed. The newest change wins a sync. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = 0
+)
+
+/**
+ * The newest chapter seen of a followed series, and how many came out since the reader was told.
+ * Kept on this device only: every device checks for itself.
+ */
+@Entity(tableName = "series_updates")
+data class SeriesUpdateEntity(
+    @PrimaryKey val mangaId: String,
+    val latest: Float,
+    val newCount: Int,
+    val foundAt: Long,
+    val checkedAt: Long
+)
+
+/** A saved title with its category. */
+data class SavedRow(
+    @Embedded val manga: MangaEntity,
+    val category: String
+)
+
+/** A followed series with chapters not read yet, and how far it was read. */
+data class SeriesUpdateRow(
+    @Embedded val manga: MangaEntity,
+    val latest: Float,
+    val newCount: Int,
+    val foundAt: Long,
+    val readUpTo: Float
 )
 
 /** A reading-history row joined with the manga it belongs to. */

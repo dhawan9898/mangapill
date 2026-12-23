@@ -31,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -79,11 +80,15 @@ class MainActivity : ComponentActivity() {
     /** A chapter a link asked for (the home-screen widget). */
     private val linkReader = mutableStateOf<String?>(null)
 
+    /** The new-chapter notification asked for the Updates list; consumed by the library. */
+    private val linkUpdates = mutableStateOf(false)
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         CrossApp.searchFrom(intent)?.let { linkSearch.value = it }
         CrossApp.readerFrom(intent)?.let { linkReader.value = it }
+        if (CrossApp.isUpdates(intent)) linkUpdates.value = true
     }
 
     @OptIn(ExperimentalLayoutApi::class)
@@ -93,6 +98,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             CrossApp.searchFrom(intent)?.let { linkSearch.value = it }
             CrossApp.readerFrom(intent)?.let { linkReader.value = it }
+            if (CrossApp.isUpdates(intent)) linkUpdates.value = true
         }
 
         val repository = (application as MangapillApp).repository
@@ -134,6 +140,18 @@ class MainActivity : ComponentActivity() {
                     val route = pendingReader ?: return@LaunchedEffect
                     linkReader.value = null
                     navController.whenReady { navigate(route) }
+                }
+
+                val pendingUpdates by linkUpdates
+                LaunchedEffect(pendingUpdates) {
+                    if (!pendingUpdates) return@LaunchedEffect
+                    // The library itself, not whatever was last open on top of it.
+                    navController.whenReady {
+                        navigate(NavigationDestination.LIBRARY.route) {
+                            popUpTo(graph.findStartDestination().id)
+                            launchSingleTop = true
+                        }
+                    }
                 }
 
                 // First launch with no history: which genres does the reader like? (Asked once.)
@@ -240,7 +258,15 @@ class MainActivity : ComponentActivity() {
                         }
 
                         composable(NavigationDestination.LIBRARY.route) {
-                            LibraryScreen(repository = repository, onMangaSelect = openManga, onContinue = continueReading, onBrowse = { navController.navigateToTab(NavigationDestination.HOME) }, onReadChapter = readChapter)
+                            LibraryScreen(
+                                repository = repository,
+                                onMangaSelect = openManga,
+                                onContinue = continueReading,
+                                onBrowse = { navController.navigateToTab(NavigationDestination.HOME) },
+                                onReadChapter = readChapter,
+                                showUpdates = linkUpdates.value,
+                                onUpdatesShown = { linkUpdates.value = false }
+                            )
                         }
 
                         composable(NavigationDestination.SETTINGS.route) {

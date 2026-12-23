@@ -26,7 +26,9 @@ import org.json.JSONObject
 object LibrarySync {
     val collections: Map<String, CollectionSpec> = linkedMapOf(
         "history" to CollectionSpec.Records({ it.optString("mangaId") }, { it.optLong("lastReadAt") }),
-        "bookmarks" to CollectionSpec.Records({ it.optString("mangaId") }),
+        // Stamped, so a changed category wins over the older copy. Rows without updatedAt (saved, or
+        // rewritten by an older version) count from when they were saved.
+        "bookmarks" to CollectionSpec.Records({ it.optString("mangaId") }, { maxOf(it.optLong("addedAt"), it.optLong("updatedAt")) }),
         "titles" to CollectionSpec.Lookup,
         "preferences" to CollectionSpec.Blob
     )
@@ -94,11 +96,11 @@ object LibrarySync {
     }
 
     /** [id] (of title [mangaId], or of one of its chapters) without the server's address. */
-    private fun concealId(id: String, mangaId: String): String =
+    internal fun concealId(id: String, mangaId: String): String =
         if (PersonalUrls.isPersonal(id) || PersonalUrls.isPersonal(mangaId)) PersonalUrls.conceal(id) else id
 
     /** The id on this device when its server is set up here; otherwise unchanged. */
-    private fun reveal(id: String, mangaId: String, prefs: AppPrefs): String {
+    internal fun reveal(id: String, mangaId: String, prefs: AppPrefs): String {
         if (PersonalUrls.SERVER !in id) return id
         val source = if (id.startsWith("m|")) id.split('|')[1] else mangaId.substringBefore(':')
         val server = prefs.opdsServers.value.firstOrNull { it.sourceId == source } ?: return id
@@ -109,11 +111,30 @@ object LibrarySync {
      * Rows whose ids are still concealed although their server is set up here: another device synced
      * them before this one was updated, or the server was added again. Gives them their real ids.
      */
-    private suspend fun restoreIds(db: AppDatabase, prefs: AppPrefs) {
+    internal suspend fun restoreIds(db: AppDatabase, prefs: AppPrefs) {
         val history = db.historyDao().getAllHistory()
         val bookmarks = db.bookmarkDao().getAllBookmarks()
-        if (history.none { PersonalUrls.SERVER in it.mangaId || PersonalUrls.SERVER in it.chapterId } && bookmarks.none { PersonalUrls.SERVER in it.mangaId }) return
+        // Per-chapter progress is only concealed when it came from a backup file.
+        val progress = db.historyDao().getAllChapterProgress().filter { PersonalUrls.SERVER in it.mangaId || PersonalUrls.SERVER in it.chapterId }
+        val marks = db.historyDao().getAllReadMarks().filter { PersonalUrls.SERVER in it.mangaId }
+        if (history.none { PersonalUrls.SERVER in it.mangaId || PersonalUrls.SERVER in it.chapterId } &&
+            bookmarks.none { PersonalUrls.SERVER in it.mangaId } && progress.isEmpty() && marks.isEmpty()
+        ) return
         db.withTransaction {
+            // Before the history rows: replacing one of those forgets the progress under its old id.
+            for (p in progress) {
+                val row = p.copy(mangaId = reveal(p.mangaId, p.mangaId, prefs), chapterId = reveal(p.chapterId, p.mangaId, prefs))
+                if (row == p) continue
+                val there = db.historyDao().getChapterProgressOnce(row.mangaId, row.chapterId)
+                if (there == null || there.lastReadAt < row.lastReadAt) db.historyDao().upsertChapterProgress(row)
+                db.historyDao().deleteOneChapter(p.mangaId, p.chapterId)
+            }
+            for (m in marks) {
+                val id = reveal(m.mangaId, m.mangaId, prefs)
+                if (id == m.mangaId) continue
+                db.historyDao().upsertReadMark(m.copy(mangaId = id))
+                db.historyDao().deleteReadMark(m.mangaId)
+            }
             suspend fun title(old: String, new: String) {
                 if (old == new || db.mangaDao().getMangaById(new) != null) return
                 db.mangaDao().getMangaById(old)?.let { db.mangaDao().insertManga(it.copy(id = new, slug = new.substringAfter(':'))) }
@@ -124,7 +145,7 @@ object LibrarySync {
                 if (row == h) continue
                 title(h.mangaId, row.mangaId)
                 if (row.mangaId != h.mangaId) {
-                    db.historyDao().deleteHistory(h.mangaId)
+                    db.historyDao().deletePlace(h.mangaId)
                     if ((stamps[row.mangaId] ?: Long.MIN_VALUE) >= row.lastReadAt) continue
                 }
                 db.historyDao().upsertHistory(row)
@@ -189,11 +210,11 @@ object LibrarySync {
     private fun JSONArray?.objects(): List<JSONObject> =
         if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
-    private fun ReadingHistoryEntity.toJson() = JSONObject()
+    internal fun ReadingHistoryEntity.toJson() = JSONObject()
         .put("mangaId", mangaId).put("chapterId", chapterId).put("chapterNumber", chapterNumber.toDouble())
         .put("lastReadPage", lastReadPage).put("scrollPercentage", scrollPercentage.toDouble()).put("lastReadAt", lastReadAt)
 
-    private fun JSONObject.toHistory(): ReadingHistoryEntity? {
+    internal fun JSONObject.toHistory(): ReadingHistoryEntity? {
         val id = optString("mangaId")
         val chapter = optString("chapterId")
         if (id.isEmpty() || chapter.isEmpty()) return null
@@ -204,20 +225,22 @@ object LibrarySync {
         )
     }
 
-    private fun BookmarkEntity.toJson() = JSONObject().put("mangaId", mangaId).put("status", status).put("addedAt", addedAt)
+    // updatedAt only once there is one, so unchanged rows stay exactly as older versions write them.
+    internal fun BookmarkEntity.toJson() = JSONObject().put("mangaId", mangaId).put("status", status).put("addedAt", addedAt)
+        .also { if (updatedAt > 0) it.put("updatedAt", updatedAt) }
 
-    private fun JSONObject.toBookmark(): BookmarkEntity? {
+    internal fun JSONObject.toBookmark(): BookmarkEntity? {
         val id = optString("mangaId")
         if (id.isEmpty()) return null
-        return BookmarkEntity(id, optString("status", "READING"), optLong("addedAt"))
+        return BookmarkEntity(id, optString("status", "READING"), optLong("addedAt"), optLong("updatedAt"))
     }
 
-    private fun MangaEntity.toJson() = JSONObject()
+    internal fun MangaEntity.toJson() = JSONObject()
         .put("id", id).put("title", title).put("slug", slug).put("coverImage", coverImage)
         .put("synopsis", synopsis.take(600)).put("status", status).put("rating", rating.toDouble())
         .put("genresCsv", genresCsv).put("sourceId", sourceId).put("latestChapterNumber", latestChapterNumber.toDouble())
 
-    private fun JSONObject.toManga(): MangaEntity? {
+    internal fun JSONObject.toManga(): MangaEntity? {
         val id = optString("id")
         val title = optString("title")
         if (id.isEmpty() || title.isEmpty()) return null

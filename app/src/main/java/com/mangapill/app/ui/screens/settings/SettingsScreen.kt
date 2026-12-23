@@ -231,6 +231,10 @@ fun SettingsScreen(repository: MangaRepository) {
             }
 
             Spacer(Modifier.height(26.dp))
+            SectionLabel("New chapters")
+            NewChapterSettings(repository)
+
+            Spacer(Modifier.height(26.dp))
             SectionLabel("Sources")
             // Source status: how each source answered this session (switched-off ones say so).
             val health by repository.sourceHealth.collectAsState()
@@ -269,6 +273,10 @@ fun SettingsScreen(repository: MangaRepository) {
                     )
                 }
             }
+
+            Spacer(Modifier.height(26.dp))
+            SectionLabel("Backup")
+            BackupSettings(repository)
 
             Spacer(Modifier.height(26.dp))
             SectionLabel("Data")

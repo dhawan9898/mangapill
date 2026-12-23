@@ -72,6 +72,11 @@ class MigrationTest {
         assertEquals(before + "c57", repo.seriesProgress("mangapill", "1").first().readIds(chapters))
     }
 
+    @Test fun savedTitlesStayInTheirCategoryUnchanged() = runBlocking {
+        assertEquals(BookmarkEntity("mangapill:3", "READING", 500, 0), db.bookmarkDao().getBookmarkOnce("mangapill:3"))
+        assertEquals(emptyList<SeriesUpdateEntity>(), db.updatesDao().getAll())
+    }
+
     @Test fun finishedPlaceIsMigratedAsFinished() = runBlocking {
         val p = db.historyDao().getChapterProgress("mangadex:2").first().single()
         assertEquals(true to 9.5f, p.finished to p.chapterNumber)

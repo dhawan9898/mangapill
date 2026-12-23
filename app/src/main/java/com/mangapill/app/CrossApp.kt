@@ -18,6 +18,11 @@ object CrossApp {
         return uri.getQueryParameter("q")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 120 }
     }
 
+    /** Opens the Updates list in the library (the new-chapter notification). */
+    const val UPDATES_LINK = "mangapill://updates"
+
+    fun isUpdates(intent: Intent?): Boolean = intent?.data?.let { it.scheme == "mangapill" && it.host == "updates" } == true
+
     /** The reader route a mangapill://read?src=&manga=&chapter=&num= link asks for (the widget's rows). */
     fun readerFrom(intent: Intent?): String? {
         val uri = intent?.data ?: return null

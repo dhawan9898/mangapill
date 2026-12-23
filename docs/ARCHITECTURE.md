@@ -71,6 +71,18 @@ pushes what changed. Rules worth keeping:
   nothing is synced until the reader chooses to add the library, replace it or sign out.
 * **Tokens** are encrypted with the Android Keystore (`SealedStore`).
 
+## Library categories, new chapters and backups
+
+* **Categories** (`BookmarkStatus`: Reading, Planned, Completed, Dropped) sync with My List. A saved
+  title is stamped with `updatedAt`, and the newest change wins. Versions without categories write rows
+  back without the stamp; the next sync of an updated device restores it.
+* **New chapters** (`data/updates`): every 12 hours WorkManager asks the sources of titles marked
+  Reading or Planned. The first check of a series only records what is out. One notification lists
+  everything waiting; Library → Updates shows it.
+* **Backups** (`data/backup`): one JSON file of titles, progress and settings. No passwords, user names
+  or tokens; personal-server ids are concealed as for sync, and a server whose address holds a key has
+  to be added again by hand. Restoring adds to what is there and keeps the newer copy.
+
 ## OPDS servers (the stable provider)
 
 Site scrapers break whenever a site changes its HTML or adds Cloudflare. OPDS is an open catalog
@@ -122,7 +134,8 @@ those chapters open there.
 | `reading_history` | `mangaId` (same key as `mangas.id`) | chapterId, chapterNumber, lastReadPage, scrollPercentage, lastReadAt |
 | `chapter_progress` | `mangaId`, `chapterId` | chapterNumber, lastReadPage, scrollPercentage, finished, lastReadAt |
 | `read_marks` | `mangaId` | readBelow |
-| `bookmarks` | `mangaId` | status, addedAt |
+| `bookmarks` | `mangaId` | status (library category), addedAt, updatedAt |
+| `series_updates` | `mangaId` | latest, newCount, foundAt, checkedAt (this device only) |
 
 `reading_history` is the place a series is resumed; `chapter_progress` is what was read of each chapter
 (ticks, start page). `read_marks` keeps the ticks of series read before version 2, when every chapter

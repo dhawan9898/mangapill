@@ -58,6 +58,12 @@ data class HistoryEntry(
     val lastReadAt: Long
 )
 
+/** A saved title and its category. */
+data class LibraryEntry(val manga: Manga, val status: BookmarkStatus)
+
+/** A followed series with [count] new chapters, the newest numbered [latest]. */
+data class SeriesUpdate(val manga: Manga, val count: Int, val latest: Float, val foundAt: Long)
+
 /** Results merged from several sources, emitted every time one more source answers. */
 data class SourceResults(
     val items: List<Manga>,
@@ -296,7 +302,9 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         val furthest = db.historyDao().getFurthestChapters().associate { it.mangaId to it.chapterNumber }
         val readUpTo = rows.associate { it.manga.id to maxOf(it.chapterNumber, furthest[it.manga.id] ?: 0f) }
         val library = db.bookmarkDao().getBookmarkedMangas().first().map { it.toManga() }
-        val followed = dedupeSeries((rows.map { it.manga.toManga() } + library).distinctBy { it.key }, { it }, { 0L }).filter { it.key in readUpTo }.take(limit)
+        val dropped = db.bookmarkDao().getAllBookmarks().filter { it.status == BookmarkStatus.DROPPED.name }.map { it.mangaId }.toSet()
+        val followed = dedupeSeries((rows.map { it.manga.toManga() } + library).distinctBy { it.key }, { it }, { 0L })
+            .filter { it.key in readUpTo && it.key !in dropped }.take(limit)
         val marks = prefs.chapterMarks().toMutableMap()
         val found = ArrayList<Pair<Manga, Int>>()
         for (m in followed) {
@@ -756,6 +764,39 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
 
     fun isBookmarked(sourceId: String, mangaId: String): Flow<Boolean> =
         db.bookmarkDao().getBookmark(key(sourceId, mangaId)).map { it != null }
+
+    /** The category a saved title is in; null when it is not saved. */
+    fun bookmarkStatus(sourceId: String, mangaId: String): Flow<BookmarkStatus?> =
+        db.bookmarkDao().getBookmark(key(sourceId, mangaId)).map { row -> row?.let { BookmarkStatus.of(it.status) } }
+
+    /** Moves a saved title to another category, on every copy the list shows as this one entry. */
+    suspend fun setBookmarkStatus(manga: Manga, status: BookmarkStatus) = quietly {
+        val dao = db.bookmarkDao()
+        db.withTransaction {
+            copiesOf(manga, dao.getBookmarkedMangas().first()).forEach { id ->
+                val saved = dao.getBookmarkOnce(id) ?: return@forEach
+                // Later than the change it replaces, even if that came from a device whose clock is ahead.
+                val at = maxOf(System.currentTimeMillis(), maxOf(saved.updatedAt, saved.addedAt) + 1)
+                dao.upsertBookmark(saved.copy(status = status.name, updatedAt = at))
+            }
+        }
+    }
+
+    /** My List with each title's category, in the order and de-duplication of [bookmarkedManga]. */
+    fun library(): Flow<List<LibraryEntry>> = db.bookmarkDao().getSavedRows().map { rows ->
+        val ranked = rows.map { LibraryEntry(it.manga.toManga(), BookmarkStatus.of(it.category)) }
+        dedupeSeries(ranked.withIndex().toList(), { it.value.manga }, { (ranked.size - it.index).toLong() }).map { it.value }
+    }
+
+    /** Followed series with chapters not read yet (see SeriesUpdates), newest find first. */
+    fun newChapterUpdates(): Flow<List<SeriesUpdate>> = db.updatesDao().getPending().map { rows ->
+        rows.map { row ->
+            val unread = kotlin.math.ceil((row.latest - row.readUpTo).toDouble()).toInt().coerceAtLeast(1)
+            SeriesUpdate(row.manga.toManga(), minOf(row.newCount, unread), row.latest, row.foundAt)
+        }
+    }
+
+    suspend fun dismissUpdate(manga: Manga) = db.updatesDao().dismiss(manga.key)
 
     suspend fun toggleBookmark(manga: Manga) = quietly {
         val dao = db.bookmarkDao()

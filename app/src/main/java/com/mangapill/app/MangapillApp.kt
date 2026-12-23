@@ -15,6 +15,8 @@ import com.mangapill.app.data.repository.MangaRepository
 import com.mangapill.app.data.scraper.BaseScraper
 import com.mangapill.app.data.sync.CloudSync
 import com.mangapill.app.data.sync.LibrarySync
+import com.mangapill.app.data.updates.SeriesUpdates
+import com.mangapill.app.data.updates.UpdateCheckWorker
 import kotlinx.coroutines.launch
 
 class MangapillApp : Application(), ImageLoaderFactory {
@@ -34,6 +36,9 @@ class MangapillApp : Application(), ImageLoaderFactory {
         MangaRepository(AppDatabase.getInstance(this), AppPrefs(this), downloads)
     }
 
+    /** New chapters of the series the reader follows. */
+    val updates: SeriesUpdates by lazy { SeriesUpdates(AppDatabase.getInstance(this), repository) }
+
     /** The user's account: syncs reading progress, My List and settings between devices. */
     val cloud: CloudSync by lazy {
         LibrarySync.create(this, BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_KEY, AppDatabase.getInstance(this), repository.prefs) { repository.onHistoryChanged?.invoke() }
@@ -52,6 +57,13 @@ class MangapillApp : Application(), ImageLoaderFactory {
         val connectivity = getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
         repository.isOnline = { runCatching { connectivity == null || connectivity.activeNetwork != null }.getOrDefault(true) }
         com.mangapill.app.data.appScope("cleanup").launch { repository.removeOldTitles() }
+        com.mangapill.app.data.appScope("updates").launch {
+            repository.prefs.checkNewChapters.collect { UpdateCheckWorker.schedule(this@MangapillApp, it) }
+        }
+        // A server set up again (by hand, or from a backup) gives the titles kept for it their ids back.
+        com.mangapill.app.data.appScope("servers").launch {
+            repository.prefs.opdsServers.collect { LibrarySync.restoreIds(AppDatabase.getInstance(this@MangapillApp), repository.prefs) }
+        }
         // Remote kill switch for broken sources (data/RemoteSources.kt).
         com.mangapill.app.data.appScope("remote-config").launch {
             com.mangapill.app.data.RemoteSources.refresh(repository.prefs)
