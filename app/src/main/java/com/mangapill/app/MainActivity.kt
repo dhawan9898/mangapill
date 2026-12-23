@@ -1,5 +1,16 @@
 package com.mangapill.app
 
+import com.mangapill.app.ui.theme.OledBackground
+import com.mangapill.app.ui.components.rememberOnline
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import android.os.Bundle
 import androidx.lifecycle.withResumed
 import androidx.activity.ComponentActivity
@@ -75,6 +86,7 @@ class MainActivity : ComponentActivity() {
         CrossApp.readerFrom(intent)?.let { linkReader.value = it }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -89,8 +101,11 @@ class MainActivity : ComponentActivity() {
             val theme by repository.prefs.theme.collectAsState()
             val clearGlass by repository.prefs.clearGlass.collectAsState()
             val reduceMotion by repository.prefs.reduceMotion.collectAsState()
-            MangapillTheme(theme = theme, clearGlass = clearGlass) {
-                val navController = rememberNavController()
+            val navController = rememberNavController()
+            val currentEntry by navController.currentBackStackEntryAsState()
+            val onReader = currentEntry?.destination?.route == Routes.READER
+            // The reader is a black page in every theme, so its system bar icons must be light.
+            MangapillTheme(theme = theme, clearGlass = clearGlass, darkPage = onReader) {
                 val scope = rememberCoroutineScope()
                 // Lives above the NavHost so query, filters and scroll position survive navigation.
                 val homeState = remember { HomeState(repository, scope) }
@@ -138,8 +153,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Shown above every screen while offline.
-                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+                // While offline the notice takes its own strip and the screen starts below it, so it
+                // never covers a search field, Back button or header. The reader stays full screen.
+                val showOffline = !rememberOnline() && !onReader
+                Column(Modifier.fillMaxSize().background(OledBackground)) {
+                if (showOffline) OfflineBanner()
+                Box(
+                    Modifier.weight(1f).fillMaxWidth()
+                        // The notice already sits under the status bar; screens must not pad for it again.
+                        .then(if (showOffline) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)
+                ) {
                 AdaptiveAppScaffold(navController = navController) {
                     NavHost(
                         navController = navController,
@@ -225,7 +248,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                OfflineBanner(Modifier.align(androidx.compose.ui.Alignment.TopCenter))
+                }
                 }
             }
         }

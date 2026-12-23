@@ -1,5 +1,6 @@
 package com.mangapill.app.ui.screens.home
 
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.mangapill.app.ui.theme.OnImage
 import com.mangapill.app.ui.theme.TrackOff
 import com.mangapill.app.ui.theme.OledSurface
@@ -155,7 +156,7 @@ fun GlassSearchBar(
                     Icons.Default.Close,
                     contentDescription = "Clear search",
                     tint = TextSecondary,
-                    modifier = Modifier.size(22.dp).clip(CircleShape).clickable { onQueryChange("") }
+                    modifier = Modifier.size(48.dp).clip(CircleShape).clickable { onQueryChange("") }.padding(13.dp)
                 )
             }
         }
@@ -180,6 +181,8 @@ fun SuggestionsPanel(
     query: String,
     results: List<Manga>,
     pending: Boolean,
+    /** False while the text is too short to search for (one letter and no filter). */
+    searching: Boolean,
     recents: List<String>,
     onPick: (Manga) -> Unit,
     onRecent: (String) -> Unit,
@@ -200,7 +203,7 @@ fun SuggestionsPanel(
         if (query.isBlank()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Recent searches", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Text("Clear", color = PurpleAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(onClick = onClearRecents))
+                Text("Clear", color = PurpleAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(onClick = onClearRecents).minimumInteractiveComponentSize())
             }
             recents.forEach { r ->
                 Row(
@@ -214,7 +217,7 @@ fun SuggestionsPanel(
                 }
             }
         } else {
-            SuggestionResults(query, results, pending, onPick, onSeeAll)
+            SuggestionResults(query, results, pending, searching, onPick, onSeeAll)
         }
     }
 }
@@ -224,6 +227,7 @@ private fun SuggestionResults(
     query: String,
     results: List<Manga>,
     pending: Boolean,
+    searching: Boolean,
     onPick: (Manga) -> Unit,
     onSeeAll: () -> Unit
 ) {
@@ -240,7 +244,7 @@ private fun SuggestionResults(
                 }
             } else {
                 Text(
-                    "No matches for \"${query.trim()}\"",
+                    if (searching) "No matches for \"${query.trim()}\"" else "Type at least 2 letters to search",
                     color = TextSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(16.dp)
@@ -363,21 +367,27 @@ fun FilterSheet(state: HomeState, repository: MangaRepository, onDismiss: () -> 
                         "Reset",
                         color = PurpleAccent,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { state.clearFilters() }.padding(8.dp)
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { state.clearFilters() }.minimumInteractiveComponentSize().padding(8.dp)
                     )
                 }
             }
-            FilterGroup("Type", TYPE_OPTIONS, state.type, state::selectType)
-            FilterGroup("Status", STATUS_OPTIONS, state.status, state::selectStatus)
-            FilterGroup("Genre", listOf<Pair<String?, String>>(null to "All") + Genres.all.map { it.slug to it.name }, state.genre, state::selectGenre)
+            // The groups scroll; "Show results" stays in reach on small phones and in landscape.
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                FilterGroup("Type", TYPE_OPTIONS, state.type, state::selectType)
+                FilterGroup("Status", STATUS_OPTIONS, state.status, state::selectStatus)
+                FilterGroup("Genre", listOf<Pair<String?, String>>(null to "All") + Genres.all.map { it.slug to it.name }, state.genre, state::selectGenre)
 
-            val targets = repository.sourcesFor(state.filters, state.source)
-            Text(
-                if (targets.isEmpty()) "No results can match this combination of filters. Remove a filter to search again."
-                else "Searching every source that supports these filters",
-                color = if (targets.isEmpty()) PinkAccent else TextMuted,
-                fontSize = 12.sp
-            )
+                val targets = repository.sourcesFor(state.filters, state.source)
+                Text(
+                    if (targets.isEmpty()) "No results can match this combination of filters. Remove a filter to search again."
+                    else "Searching every source that supports these filters",
+                    color = if (targets.isEmpty()) PinkAccent else TextMuted,
+                    fontSize = 12.sp
+                )
+            }
             PrimaryButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                 Text("Show results", fontWeight = FontWeight.Bold)
             }

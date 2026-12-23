@@ -44,7 +44,7 @@ data class Palette(
 val DarkPalette = Palette(
     isLight = false,
     background = Color(0xFF0B0B0D), surface = Color(0xFF17171A), card = Color(0xFF212126),
-    textPrimary = Color(0xFFFFFFFF), textSecondary = Color(0xFFA8A8B3), textMuted = Color(0xFF6F6F7B),
+    textPrimary = Color(0xFFFFFFFF), textSecondary = Color(0xFFA8A8B3), textMuted = Color(0xFF8A8A96),
     chrome = Color(0xE616161C), border = Color(0x14FFFFFF),
     selectFill = Color(0x29FFFFFF), selectBorder = Color(0x47FFFFFF), track = Color(0x17FFFFFF),
     glowAlpha = 0.10f
@@ -58,7 +58,7 @@ val OledPalette = DarkPalette.copy(
 
 val SlatePalette = DarkPalette.copy(
     background = Color(0xFF0A1120), surface = Color(0xFF131E33), card = Color(0xFF1E2E4D),
-    textPrimary = Color(0xFFF8FAFC), textSecondary = Color(0xFF94A3B8), textMuted = Color(0xFF64748B),
+    textPrimary = Color(0xFFF8FAFC), textSecondary = Color(0xFF94A3B8), textMuted = Color(0xFF8A9AB3),
     chrome = Color(0xE60E1629), border = Color(0x1AFFFFFF), glowAlpha = 0.08f,
     accent = Color(0xFF38BDF8), accentSecondary = Color(0xFF818CF8), accentSoft = Color(0x2938BDF8)
 )
@@ -66,7 +66,7 @@ val SlatePalette = DarkPalette.copy(
 val LightPalette = Palette(
     isLight = true,
     background = Color(0xFFF2F3F7), surface = Color(0xFFFFFFFF), card = Color(0xFFECEEF5),
-    textPrimary = Color(0xFF0F172A), textSecondary = Color(0xFF52607A), textMuted = Color(0xFF7B879C),
+    textPrimary = Color(0xFF0F172A), textSecondary = Color(0xFF52607A), textMuted = Color(0xFF5B667D),
     chrome = Color(0xE0FFFFFF), border = Color(0x140F172A),
     selectFill = Color(0xEBFFFFFF), selectBorder = Color(0x140F172A), track = Color(0x0F0F172A),
     glowAlpha = 0.06f

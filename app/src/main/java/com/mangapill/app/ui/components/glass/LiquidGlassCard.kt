@@ -138,6 +138,7 @@ fun LiquidGlassCard(
                     Modifier.combinedClickable(
                         interactionSource = interaction,
                         indication = null,
+                        onLongClickLabel = if (onLongClick != null) "Quick look" else null,
                         onLongClick = onLongClick?.let { longClick ->
                             {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)

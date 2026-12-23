@@ -1,5 +1,10 @@
 package com.mangapill.app.ui.screens.settings
 
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.ui.text.input.VisualTransformation
+import com.mangapill.app.ui.theme.OledSurface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -111,7 +116,7 @@ fun AccountButton(cloud: CloudSync, modifier: Modifier = Modifier) {
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFF161622))
+                    .background(OledSurface)
                     .padding(20.dp)
             ) {
                 Column {
@@ -126,7 +131,7 @@ fun AccountButton(cloud: CloudSync, modifier: Modifier = Modifier) {
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        IconButton(onClick = { openDialog = false }, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { openDialog = false }) {
                             Icon(Icons.Outlined.Close, contentDescription = "Close", tint = TextMuted)
                         }
                     }
@@ -147,6 +152,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
     val scope = rememberCoroutineScope()
     var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var otpCode by rememberSaveable { mutableStateOf("") }
     var showOtp by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -285,6 +291,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
                     fontSize = 12.sp,
                     modifier = Modifier
                         .clickable { showOtp = false; message = null }
+                        .minimumInteractiveComponentSize()
                         .padding(vertical = 4.dp)
                 )
             } else {
@@ -305,7 +312,16 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
                 OutlinedTextField(
                     value = password, onValueChange = { password = it }, singleLine = true,
                     placeholder = { Text("Password", color = TextMuted) },
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showPassword) "Hide password" else "Show password",
+                                tint = TextMuted
+                            )
+                        }
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), colors = colors
                 )
@@ -326,6 +342,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { showOtp = true; message = null }
+                        .minimumInteractiveComponentSize()
                         .padding(vertical = 4.dp)
                 )
             }

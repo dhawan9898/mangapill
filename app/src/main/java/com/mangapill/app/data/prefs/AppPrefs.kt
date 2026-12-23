@@ -95,6 +95,12 @@ class AppPrefs(context: Context) {
         setReaderMode(mode)
     }
 
+    /** Every series follows [readerMode] again. */
+    fun clearSeriesReaderModes() {
+        _seriesReaderModes.value = emptyMap()
+        sp.edit().remove(KEY_SERIES_MODES).apply()
+    }
+
     private fun loadSeriesModes(): Map<String, ReaderMode> =
         sp.getString(KEY_SERIES_MODES, null)?.split('\n')?.mapNotNull { line ->
             val i = line.lastIndexOf('=')
@@ -145,6 +151,15 @@ class AppPrefs(context: Context) {
     fun setReduceMotion(on: Boolean) {
         _reduceMotion.value = on
         sp.edit().putBoolean(KEY_REDUCE_MOTION, on).apply()
+    }
+
+    private val _peekTipSeen = MutableStateFlow(sp.getBoolean(KEY_PEEK_TIP, false))
+    /** The "press and hold a cover" hint on Home has been dismissed or is no longer needed. */
+    val peekTipSeen: StateFlow<Boolean> = _peekTipSeen.asStateFlow()
+
+    fun markPeekTipSeen() {
+        _peekTipSeen.value = true
+        sp.edit().putBoolean(KEY_PEEK_TIP, true).apply()
     }
 
     private val _notInterested = MutableStateFlow(sp.getStringSet(KEY_NOT_INTERESTED, null)?.toSet().orEmpty())
@@ -234,6 +249,7 @@ class AppPrefs(context: Context) {
         const val KEY_ONBOARDED = "onboarded"
         const val KEY_CHAPTER_MARKS = "chapter_marks"
         const val KEY_SERIES_MODES = "series_reader_modes"
+        const val KEY_PEEK_TIP = "peek_tip_seen"
         const val KEY_REMOTE_DISABLED = "remote_disabled_sources"
         const val KEY_REMOTE_FETCHED = "remote_config_fetched_at"
         const val MAX_NOT_INTERESTED = 400

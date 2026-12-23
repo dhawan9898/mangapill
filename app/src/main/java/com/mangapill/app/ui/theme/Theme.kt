@@ -15,6 +15,8 @@ import androidx.core.view.WindowCompat
 fun MangapillTheme(
     theme: AppTheme = AppTheme.DARK,
     clearGlass: Boolean = false,
+    /** A screen that is black in every theme (the reader): system bars go black with light icons. */
+    darkPage: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val palette = theme.palette()
@@ -22,12 +24,13 @@ fun MangapillTheme(
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
-            window.statusBarColor = palette.background.toArgb()
-            window.navigationBarColor = palette.background.toArgb()
+            val bars = if (darkPage) android.graphics.Color.BLACK else palette.background.toArgb()
+            window.statusBarColor = bars
+            window.navigationBarColor = bars
             // Dark status / navigation bar icons on the light theme.
             WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = palette.isLight
-                isAppearanceLightNavigationBars = palette.isLight
+                isAppearanceLightStatusBars = palette.isLight && !darkPage
+                isAppearanceLightNavigationBars = palette.isLight && !darkPage
             }
         }
     }
