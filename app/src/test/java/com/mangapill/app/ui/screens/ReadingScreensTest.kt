@@ -222,6 +222,25 @@ class ReadingScreensTest {
         rule.runOnIdle { assertEquals("A panel is open", false, ReaderKeys.handle(down)) }
     }
 
+    @Test fun aRecreatedReaderDoesNotFinishTheChapterItReadOnInto() {
+        val restore = androidx.compose.ui.test.junit4.StateRestorationTester(rule)
+        restore.setContent {
+            MangapillTheme(theme = AppTheme.DARK, clearGlass = false) {
+                DualModeReaderScreen(source, manga, chapterId(12), 12f, repo, {}, {})
+            }
+        }
+        waitFor("Page 1 / 3")
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        waitFor("End of chapter 12")
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
+        rule.waitUntil(5_000) { runBlocking { repo.getReadingHistoryOnce(source, manga)?.chapterNumber == 13f } }
+        restore.emulateSavedInstanceStateRestore()
+        waitFor("Page 1 / 3")
+        waitFor("Chapter 13")
+        val thirteen = runBlocking { repo.seriesProgress(source, manga).first() }.chapters.first { it.chapterNumber == 13f }
+        assertEquals(false, thirteen.finished)
+    }
+
     @Test fun readerOptionsOfferPageFitInPagedModeOnly() {
         prefs.setReaderMode(ReaderMode.MANGA_RTL)
         reader(12)

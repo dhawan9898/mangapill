@@ -511,8 +511,8 @@ fun MangaDetailsScreen(
             }
         }
 
-        // Floating back button, above everything else.
-        GlassIconButton(
+        // Floating back button, above everything else (the move panel has its own way out).
+        if (!moving) GlassIconButton(
             icon = Icons.AutoMirrored.Filled.ArrowBack,
             contentDescription = "Back",
             onClick = onBack,

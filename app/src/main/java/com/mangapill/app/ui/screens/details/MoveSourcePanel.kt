@@ -172,7 +172,7 @@ internal fun MoveSourcePanel(manga: Manga, repository: MangaRepository, onClose:
             title = "Move to ${choice.candidate.sourceName}?",
             message = "\"${choice.candidate.manga.title}\" has ${choice.chapters.size} chapters there, up to chapter " +
                 "${formatChapterNumber(numbers.maxOrNull() ?: 0f)}. Your reading progress and My List entry move with it, " +
-                "matched by chapter number. Downloaded chapters stay under the old source.",
+                "matched by chapter number. Downloaded chapters and read ticks also stay under the old source.",
             confirmLabel = "Move",
             danger = false,
             onConfirm = {

@@ -137,6 +137,23 @@ class MarkAndMoveTest {
         assertEquals(4, repo.startPageOf("t", "n", "n-c5"))
     }
 
+    @Test fun movingBackFromAShorterSourceFindsEveryTick() = runBlocking {
+        repo.setRead("s", "m", chapters, chapters, true)
+        val there = list("n", 1, 2, 3)
+        assertTrue(repo.moveSeries(manga("s", "m"), manga("t", "n"), there))
+        assertTrue(repo.moveSeries(manga("t", "n"), manga("s", "m"), chapters))
+        assertEquals((1..10).toList(), read())
+    }
+
+    @Test fun theMovedPlaceIsNewerThanAnythingSynced() = runBlocking {
+        db.historyDao().upsertHistory(ReadingHistoryEntity("s:m", "m-c5", 5f, 1, 50f, 1L))
+        db.historyDao().upsertHistory(ReadingHistoryEntity("t:n", "n-c1", 1f, 1, 50f, 1_000L))
+        assertTrue(repo.moveSeries(manga("s", "m"), manga("t", "n"), list("n", 1, 5)))
+        val place = progress("t", "n").place!!
+        assertEquals(5f, place.chapterNumber)
+        assertTrue(place.lastReadAt > 1_000L)
+    }
+
     @Test fun movingToAnEmptyListChangesNothing() = runBlocking {
         open(5, 2, 50f)
         assertTrue(!repo.moveSeries(manga("s", "m"), manga("t", "n"), emptyList()))

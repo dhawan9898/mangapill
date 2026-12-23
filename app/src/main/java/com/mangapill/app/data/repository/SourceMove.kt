@@ -52,7 +52,8 @@ suspend fun MangaRepository.chaptersOf(candidate: Manga): List<Chapter> =
 /**
  * Moves what was read of [from], and its place in My List, to [to]. Chapters are matched by number
  * ([chapters] is the new source's list, newest first), so this works even when the old source no
- * longer answers. Downloaded chapters stay with the old entry. Returns false when nothing was changed.
+ * longer answers. The old entry leaves History and My List but keeps its ticks and downloads.
+ * Returns false when nothing was changed.
  */
 // The details are a nicety (the search hit will do), and a failed write is reported, never a crash.
 @Suppress("TooGenericExceptionCaught", "SwallowedException")
@@ -76,7 +77,7 @@ suspend fun MangaRepository.moveSeries(from: Manga, to: Manga, chapters: List<Ch
                 if (bookmarks.getBookmarkOnce(to.key) == null) bookmarks.upsertBookmark(BookmarkEntity(to.key, saved.status, saved.addedAt))
                 bookmarks.deleteBookmark(from.key)
             }
-            history.deleteHistory(from.key)
+            leaveBehind(from.key)
         }
         carryReaderSettings(from.key, to.key)
         onLibraryChanged?.invoke()
@@ -117,7 +118,28 @@ private suspend fun MangaRepository.moveProgress(oldKey: String, newKey: String,
     if (place == null) return
     val current = dao.getHistoryOnce(newKey)
     if (current != null && current.chapterNumber > place.chapterNumber) return
-    dao.upsertHistory(movedPlace(place, newKey, chapters))
+    // Stamped now: the move is the newest thing known, or an older synced entry would win it back.
+    dao.upsertHistory(movedPlace(place, newKey, chapters).copy(lastReadAt = System.currentTimeMillis()))
+}
+
+/**
+ * Inside a transaction: takes [key] out of History but keeps its ticks. The new source may not list
+ * every chapter, and moving back must not find them gone.
+ */
+private suspend fun MangaRepository.leaveBehind(key: String) {
+    val dao = db.historyDao()
+    val place = dao.getHistoryOnce(key) ?: return
+    if (dao.getChapterRows(key).isEmpty() && dao.getReadMarkOnce(key) == null) {
+        // The ticks rested on the place alone.
+        dao.upsertReadMark(ReadMarkEntity(key, place.chapterNumber))
+        dao.upsertChapterProgress(
+            ChapterProgressEntity(
+                key, place.chapterId, place.chapterNumber, place.lastReadPage, place.scrollPercentage,
+                place.scrollPercentage >= FINISHED_PERCENT, place.lastReadAt
+            )
+        )
+    }
+    dao.deletePlace(key)
 }
 
 /**

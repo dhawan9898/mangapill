@@ -12,7 +12,9 @@ import kotlinx.coroutines.launch
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
@@ -44,7 +46,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -110,6 +111,12 @@ fun DualModeReaderScreen(
         ReaderContent(sourceId, mangaId, chapterId, chapterNumber, repository, onBack, onOpenChapter)
     }
 }
+
+/** Readers composed at once: two while one chapter's screen replaces another's. Main thread only. */
+private var openReaders = 0
+
+/** How far a page larger than the screen can be scrolled, and the screen's length that way. */
+private class PageScroller(val state: ScrollState, val screen: Int)
 
 /** A chapter on screen: in continuous reading the next ones follow the first. */
 private data class Segment(val chapter: Chapter, val pages: List<PageImage>, val servedBy: String?)
@@ -279,10 +286,6 @@ private fun ReaderContent(
         }
     }
 
-    DisposableEffect(keepScreenOn) {
-        view.keepScreenOn = keepScreenOn
-        onDispose { view.keepScreenOn = false }
-    }
     // Full screen while reading: the status and navigation bars leave with the reader's own
     // controls (a swipe from the edge peeks them), and always come back when the reader closes.
     val window = (view.context as? android.app.Activity)?.window
@@ -293,10 +296,20 @@ private fun ReaderContent(
         if (showControls) controller?.show(bars) else controller?.hide(bars)
         onDispose { controller?.show(bars) }
     }
-    // The reader's own brightness, only while it is open.
-    DisposableEffect(brightness, window) {
+    // Screen-on and the reader's own brightness last while any reader is open. The next chapter's
+    // reader is set up before this one goes, so the last one out restores them, not each one.
+    DisposableEffect(window) {
+        openReaders++
+        onDispose {
+            if (--openReaders == 0) {
+                view.keepScreenOn = false
+                window?.let { it.attributes = it.attributes.apply { screenBrightness = ReaderPrefs.SYSTEM_BRIGHTNESS } }
+            }
+        }
+    }
+    LaunchedEffect(keepScreenOn, brightness, window) {
+        view.keepScreenOn = keepScreenOn
         window?.let { it.attributes = it.attributes.apply { screenBrightness = brightness } }
-        onDispose { window?.let { it.attributes = it.attributes.apply { screenBrightness = ReaderPrefs.SYSTEM_BRIGHTNESS } } }
     }
     // Volume keys turn pages, except while a panel is open over the page.
     val panelOpen = showChapters || showOptions
@@ -452,7 +465,9 @@ private fun ReaderContent(
             }
 
             readerMode == ReaderMode.WEBTOON -> {
-                val listState = rememberLazyListState(initialFirstVisibleItemIndex = segments.offsetOf(at) + (currentPage - 1).coerceAtLeast(0))
+                // Not saved with the screen: a recreated reader holds only the chapter being read, where
+                // a position in the longer strip would point past its end and count it as finished.
+                val listState = remember { LazyListState(segments.offsetOf(at) + (currentPage - 1).coerceAtLeast(0)) }
                 LaunchedEffect(listState) {
                     // A closing item must not be saved as a page (resuming would open on the end card
                     // instead of the last page), same cap as the paged reader. Once it is in view the
@@ -509,6 +524,8 @@ private fun ReaderContent(
                 // One extra page after the last: the "next chapter" card, as at the end of a webtoon.
                 val pageCount = pages.size + 1
                 val pagerState = rememberPagerState(initialPage = (currentPage - 1).coerceIn(0, pages.lastIndex)) { pageCount }
+                // Pages that overflow the screen (fit width or height), by pager position.
+                val scrollers = remember { mutableMapOf<Int, PageScroller>() }
                 LaunchedEffect(pagerState, pages) {
                     snapshotFlow { pagerState.currentPage }.distinctUntilChanged().collect { currentPage = (it + 1).coerceAtMost(pages.size) }
                 }
@@ -516,8 +533,15 @@ private fun ReaderContent(
                     // Right to left the layout is mirrored, so a finger moving left goes back.
                     overflowHandler = { o -> pagerState.dispatchRawDelta(if (rtl) o.x else -o.x) }
                     turnPage = { step ->
+                        // The rest of a page that overflows the screen comes before the next one.
+                        val page = scrollers[pagerState.currentPage]
+                        val more = page != null && if (step > 0) page.state.value < page.state.maxValue else page.state.value > 0
                         val target = (pagerState.currentPage + step).coerceIn(0, pageCount - 1)
-                        if (target != pagerState.currentPage) scope.launch { pagerState.animateScrollToPage(target) }
+                        if (more) {
+                            scope.launch { page!!.state.animateScrollBy(step * page.screen * SCREENFUL) }
+                        } else if (target != pagerState.currentPage) {
+                            scope.launch { pagerState.animateScrollToPage(target) }
+                        }
                     }
                     seekTo = { page -> scope.launch { pagerState.scrollToPage((page - 1).coerceIn(0, pages.lastIndex)) } }
                 }
@@ -532,7 +556,7 @@ private fun ReaderContent(
                     modifier = Modifier.fillMaxSize()
                 ) { i ->
                     if (i < pages.size) {
-                        PagedPage(pages[i], pageFit, rtl, onRetry = { refreshPages(servedChapterId) })
+                        PagedPage(pages[i], pageFit, rtl, { if (it == null) scrollers.remove(i) else scrollers[i] = it }, onRetry = { refreshPages(servedChapterId) })
                     } else {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { ChapterEndCard(nextChapter, chaptersState, onOpenChapter, onRetry = { chaptersTick++ }) }
                     }
@@ -674,13 +698,15 @@ private fun ChapterDivider(finished: Chapter, next: Chapter) {
 
 /** One page of the paged reader, sized as [fit] says; what overflows the screen scrolls. */
 @Composable
-private fun PagedPage(page: PageImage, fit: PageFit, rtl: Boolean, onRetry: () -> Unit) {
+private fun PagedPage(page: PageImage, fit: PageFit, rtl: Boolean, onScroller: (PageScroller?) -> Unit, onRetry: () -> Unit) {
     val context = LocalContext.current
+    val scroll = rememberScrollState()
     when (fit) {
         PageFit.SCREEN -> PageImageView(page, ContentScale.Fit, Modifier.fillMaxSize(), minHeight = 0, onRetry = onRetry)
         PageFit.WIDTH -> BoxWithConstraints(Modifier.fillMaxSize()) {
             val height = maxHeight
-            Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Scrolls(scroll, constraints.maxHeight, onScroller)
+            Box(Modifier.fillMaxSize().verticalScroll(scroll)) {
                 Box(Modifier.fillMaxWidth().heightIn(min = height), contentAlignment = Alignment.Center) {
                     PageImageView(page, ContentScale.FillWidth, Modifier.fillMaxWidth(), minHeight = 480, decode = stripSize(context), onRetry = onRetry)
                 }
@@ -688,13 +714,22 @@ private fun PagedPage(page: PageImage, fit: PageFit, rtl: Boolean, onRetry: () -
         }
         PageFit.HEIGHT -> BoxWithConstraints(Modifier.fillMaxSize()) {
             val width = maxWidth
+            Scrolls(scroll, constraints.maxWidth, onScroller)
             // A wide page starts where reading starts: its right side in right-to-left mode.
-            Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState(), reverseScrolling = rtl)) {
+            Box(Modifier.fillMaxSize().horizontalScroll(scroll, reverseScrolling = rtl)) {
                 Box(Modifier.fillMaxHeight().widthIn(min = width), contentAlignment = Alignment.Center) {
                     PageImageView(page, ContentScale.FillHeight, Modifier.fillMaxHeight(), minHeight = 0, decode = wideSize(context), onRetry = onRetry)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun Scrolls(state: ScrollState, screen: Int, onScroller: (PageScroller?) -> Unit) {
+    DisposableEffect(state, screen) {
+        onScroller(PageScroller(state, screen))
+        onDispose { onScroller(null) }
     }
 }
 
