@@ -1,0 +1,16 @@
+# Aimed at bugs, not style: the style and size rules would bury real findings in this codebase.
+style:
+  active: false
+naming:
+  active: false
+complexity:
+  active: false
+comments:
+  active: false
+
+coroutines:
+  active: true
+exceptions:
+  active: true
+potential-bugs:
+  active: true
