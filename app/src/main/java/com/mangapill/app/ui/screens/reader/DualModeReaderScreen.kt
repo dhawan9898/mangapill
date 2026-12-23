@@ -99,6 +99,8 @@ fun DualModeReaderScreen(
 }
 
 @OptIn(ExperimentalFoundationApi::class)
+// A chapter list that does not load is shown as such at the end of the chapter (chaptersState).
+@Suppress("SwallowedException")
 @Composable
 private fun ReaderContent(
     sourceId: String,
@@ -142,7 +144,7 @@ private fun ReaderContent(
         error = null
         try {
             startPage = (repository.startPageOf(sourceId, mangaId, chapterId) - 1).coerceAtLeast(0)
-            val loaded = repository.loadChapter(sourceId, mangaId, chapterId, chapterNumber)
+            val loaded = repository.loadChapter(sourceId, mangaId, chapterId, chapterNumber, force = reloadTick > 0)
             pages = loaded.pages
             servedBy = loaded.servedBy
             // A saved page past the end (the source re-uploaded the chapter with fewer pages) resumes
@@ -155,6 +157,29 @@ private fun ReaderContent(
             error = friendlyError(e)
         } finally {
             loading = false
+        }
+    }
+
+    // A page that would not load may have an address that has expired (MangaDex keeps them for
+    // minutes): ask for new ones, without leaving the page the reader is on.
+    val refreshScope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+    val refreshPages: () -> Unit = {
+        if (!refreshing) {
+            refreshing = true
+            refreshScope.launch {
+                try {
+                    val fresh = repository.loadChapter(sourceId, mangaId, chapterId, chapterNumber, force = true)
+                    pages = fresh.pages
+                    servedBy = fresh.servedBy
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The addresses already held stay: the tap has tried them again.
+                } finally {
+                    refreshing = false
+                }
+            }
         }
     }
 
@@ -305,7 +330,7 @@ private fun ReaderContent(
                 }
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                     itemsIndexed(pages, key = { _, p -> p.pageNumber }) { _, page ->
-                        PageImageView(page, ContentScale.FillWidth, Modifier.fillMaxWidth(), minHeight = 480, tallStrip = true)
+                        PageImageView(page, ContentScale.FillWidth, Modifier.fillMaxWidth(), minHeight = 480, tallStrip = true, onRetry = refreshPages)
                     }
                     // Clear of the controls at the bottom of the screen.
                     item {
@@ -341,7 +366,7 @@ private fun ReaderContent(
                     modifier = Modifier.fillMaxSize()
                 ) { i ->
                     if (i < pages.size) {
-                        PageImageView(pages[i], ContentScale.Fit, Modifier.fillMaxSize(), minHeight = 0)
+                        PageImageView(pages[i], ContentScale.Fit, Modifier.fillMaxSize(), minHeight = 0, onRetry = refreshPages)
                     } else {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { ChapterEndCard(nextChapter, chaptersState, onOpenChapter, onRetry = { chaptersTick++ }) }
                     }
@@ -449,7 +474,14 @@ private fun ReaderContent(
 }
 
 @Composable
-private fun PageImageView(page: PageImage, scale: ContentScale, modifier: Modifier, minHeight: Int, tallStrip: Boolean = false) {
+private fun PageImageView(
+    page: PageImage,
+    scale: ContentScale,
+    modifier: Modifier,
+    minHeight: Int,
+    tallStrip: Boolean = false,
+    onRetry: () -> Unit = {}
+) {
     val context = LocalContext.current
     var attempt by remember { mutableIntStateOf(0) }
     // Webtoon pages have no height limit of their own; see pageRequest.
@@ -468,7 +500,7 @@ private fun PageImageView(page: PageImage, scale: ContentScale, modifier: Modifi
             }
         },
         error = {
-            Box(sizeModifier.background(Color(0xFF17171A)).clickable { attempt++ }, contentAlignment = Alignment.Center) {
+            Box(sizeModifier.background(Color(0xFF17171A)).clickable { attempt++; onRetry() }, contentAlignment = Alignment.Center) {
                 Text("Failed to load page ${page.pageNumber}. Tap to retry.", color = TextMuted, fontSize = 12.sp)
             }
         }

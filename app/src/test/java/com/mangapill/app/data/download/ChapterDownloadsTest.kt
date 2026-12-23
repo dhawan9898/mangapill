@@ -83,7 +83,10 @@ class ChapterDownloadsTest {
 
     @Test fun stopThenDownloadAgainAtOnceFinishes() {
         val calls = AtomicInteger()
-        val d = ChapterDownloads(tmp(), site { if (calls.getAndIncrement() == 0) Thread.sleep(700); jpeg })
+        val d = ChapterDownloads(tmp(), site {
+            if (calls.getAndIncrement() == 0) Thread.sleep(700)
+            jpeg
+        })
         d.start()
         Thread.sleep(200)
         d.remove("s", "m", "c")

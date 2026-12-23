@@ -113,6 +113,8 @@ import kotlinx.coroutines.launch
 import androidx.compose.material.icons.outlined.LiveTv
 
 @OptIn(ExperimentalLayoutApi::class)
+// Whatever a source throws while loading is shown to the reader, never crashes the page.
+@Suppress("TooGenericExceptionCaught")
 @Composable
 fun MangaDetailsScreen(
     sourceId: String,

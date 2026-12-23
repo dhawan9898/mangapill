@@ -456,7 +456,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
     /** The downloaded and queued titles with what is known about each. */
     suspend fun downloadedTitles(): List<Pair<DownloadedTitle, Manga?>> = withContext(Dispatchers.IO) {
         val downloads = downloads ?: return@withContext emptyList()
-        val known = db.mangaDao().getRecentManga(Int.MAX_VALUE).associateBy { it.id }
+        val known = db.mangaDao().getAllMangas().associateBy { it.id }
         val sourceIds = SourceRegistry.all.map { it.sourceId }
         downloads.titles(known.keys, sourceIds)
             .map { title -> title to known["${title.sourceId}:${title.mangaId}"]?.toManga() }

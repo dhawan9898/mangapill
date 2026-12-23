@@ -1,9 +1,11 @@
 package com.mangapill.app.data.download
 
 import android.net.Uri
+import com.mangapill.app.data.ErrorText
 import com.mangapill.app.data.model.Chapter
 import com.mangapill.app.data.model.PageImage
 import com.mangapill.app.data.scraper.BaseScraper
+import com.mangapill.app.data.scraper.ScraperException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -27,7 +29,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.MessageDigest
+import javax.net.ssl.SSLException
 
 sealed interface DownloadState {
     /** Waiting for its turn (or for a connection it is allowed to use). */
@@ -432,7 +438,7 @@ class ChapterDownloads(
         } catch (e: Exception) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (!online()) return
-            val message = e.message ?: "Download failed"
+            val message = failureMessage(e)
             val failed = synchronized(lock) {
                 (queue[key] === entry).also { if (it) entry.error = message }
             }
@@ -444,6 +450,16 @@ class ChapterDownloads(
                 mapOf("source" to entry.sourceId, "manga" to entry.mangaId, "chapter" to entry.chapter.chapterNumber)
             )
         }
+    }
+
+    /**
+     * Network and source errors in the same plain words as the rest of the app; the download's own
+     * messages (which page failed, no space left) are already written for the reader.
+     */
+    private fun failureMessage(e: Exception): String = when (e) {
+        is ScraperException, is UnknownHostException, is ConnectException, is SocketTimeoutException, is SSLException ->
+            ErrorText.describe(e)
+        else -> e.message ?: "Download failed"
     }
 
     private suspend fun fetch(page: PageImage, target: File) {

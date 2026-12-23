@@ -25,6 +25,10 @@ interface MangaDao {
     @Query("SELECT * FROM mangas WHERE id IN (:ids)")
     suspend fun getMangasByIds(ids: List<String>): List<MangaEntity>
 
+    /** Every title remembered on the device (old unused ones are cleared, see removeOldTitles). */
+    @Query("SELECT * FROM mangas")
+    suspend fun getAllMangas(): List<MangaEntity>
+
     /** Titles last seen before [before] that are neither in history nor in My List. */
     @Query("SELECT * FROM mangas WHERE cachedAt < :before AND $UNUSED")
     suspend fun getUnusedMangas(before: Long): List<MangaEntity>

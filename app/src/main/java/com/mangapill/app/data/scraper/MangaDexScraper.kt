@@ -77,6 +77,8 @@ class MangaDexScraper : BaseScraper() {
         return manga.copy(rating = rating)
     }
 
+    // If MangaDex cannot say whether numbering restarts, every volume's chapter is kept.
+    @Suppress("TooGenericExceptionCaught", "SwallowedException")
     override suspend fun getChapterList(sourceMangaId: String): List<Chapter> {
         val rows = ArrayList<FeedRow>()
         var offset = 0
