@@ -10,7 +10,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Encrypts small secrets (server passwords) with a key that never leaves the Android Keystore, so
+ * Encrypts small secrets (server passwords, sign-in tokens) with a key that never leaves the Android Keystore, so
  * they are not readable from the app's preferences file (a rooted phone, a copied data folder).
  *
  * Failing safe: if the keystore cannot be used, [seal] stores nothing rather than the clear text, and
@@ -34,6 +34,8 @@ object SecretBox {
         )
         return generator.generateKey()
     }
+
+    fun isSealed(stored: String): Boolean = stored.startsWith(PREFIX)
 
     /** "enc1:" + base64(iv + ciphertext). An empty text stays empty. */
     fun seal(plain: String): String {

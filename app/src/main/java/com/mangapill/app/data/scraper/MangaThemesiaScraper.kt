@@ -58,7 +58,7 @@ abstract class MangaThemesiaScraper : BaseScraper() {
         parseCards(fetchDocument(if (isMadara) "$mangaListPath/?m_orderby=latest" else "$mangaListPath/?order=update"))
 
     override suspend fun getMangaDetails(sourceMangaId: String): Manga {
-        val doc = fetchDocument("/$sourceMangaId/")
+        val doc = fetchTitlePage("/$sourceMangaId/")
 
         val title = doc.selectFirst(".entry-title, .post-title h1, h1")?.text()?.trim().orEmpty()
             .ifBlank { prettifySlug(sourceMangaId) }
@@ -89,7 +89,7 @@ abstract class MangaThemesiaScraper : BaseScraper() {
 
     override suspend fun getChapterList(sourceMangaId: String): List<Chapter> {
         val mangaUrl = absolute("/$sourceMangaId/")
-        var doc = fetchDocument(mangaUrl)
+        var doc = fetchTitlePage(mangaUrl)
         var rows = doc.select("#chapterlist li, li.wp-manga-chapter")
         if (rows.isEmpty() && isMadara) {
             // Newer Madara versions load the chapter list over AJAX.
@@ -105,8 +105,10 @@ abstract class MangaThemesiaScraper : BaseScraper() {
             val path = pathOf(a.absUrl("href")) ?: return@mapNotNull null
             val label = row.selectFirst(".chapternum")?.text()?.trim().orEmpty().ifBlank { a.ownText().trim() }.ifBlank { a.text().trim() }
             val number = row.attr("data-num").toFloatOrNull()
-                ?: NUMBER_IN_TEXT.find(label)?.groupValues?.get(1)?.toFloatOrNull()
+                // "Season 2 Chapter 15" is chapter 15: the first number is only a last resort.
+                ?: CHAPTER_IN_TEXT.find(label)?.groupValues?.get(1)?.toFloatOrNull()
                 ?: NUMBER_IN_URL.find(path)?.groupValues?.get(1)?.toFloatOrNull()
+                ?: NUMBER_IN_TEXT.find(label)?.groupValues?.get(1)?.toFloatOrNull()
                 ?: 0f
             Chapter(
                 id = path,
@@ -175,6 +177,7 @@ abstract class MangaThemesiaScraper : BaseScraper() {
 
     private companion object {
         val MADARA_STATUS = mapOf("ongoing" to "on-going", "completed" to "end", "hiatus" to "on-hold")
+        val CHAPTER_IN_TEXT = Regex("\\b(?:chapter|chap|ch|episode|ep)[.:#\\s-]*(\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
         val NUMBER_IN_TEXT = Regex("(\\d+(?:\\.\\d+)?)")
         val NUMBER_IN_URL = Regex("chapter-(\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
         val TS_READER = Regex("ts_reader\\.run\\((\\{.*?\\})\\);", RegexOption.DOT_MATCHES_ALL)

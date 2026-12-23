@@ -47,10 +47,10 @@ class MangapillScraper : BaseScraper() {
         return cards.ifEmpty { parseMangaCards(fetchDocument("/")) }.filter { it.coverImage.isNotBlank() }
     }
 
-    override suspend fun getMangaDetails(sourceMangaId: String): Manga = parseDetails(sourceMangaId, fetchDocument("/manga/$sourceMangaId"))
+    override suspend fun getMangaDetails(sourceMangaId: String): Manga = parseDetails(sourceMangaId, fetchTitlePage("/manga/$sourceMangaId"))
 
     override suspend fun getChapterList(sourceMangaId: String): List<Chapter> =
-        parseChapters(sourceMangaId, fetchDocument("/manga/$sourceMangaId"))
+        parseChapters(sourceMangaId, fetchTitlePage("/manga/$sourceMangaId"))
 
     override suspend fun getChapterPages(sourceChapterId: String): List<PageImage> =
         parsePages(fetchDocument("/chapters/$sourceChapterId"))

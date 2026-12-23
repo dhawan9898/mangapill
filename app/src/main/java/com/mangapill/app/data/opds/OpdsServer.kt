@@ -18,7 +18,12 @@ data class OpdsServer(
     val name: String,
     val url: String,
     val username: String = "",
-    val password: String = ""
+    val password: String = "",
+    /**
+     * The address the ids of this server's titles are written with, when it is not [url]: the server
+     * was removed and added again with a new key, and its history and downloads go by the old one.
+     */
+    val idUrl: String = ""
 ) {
     val sourceId: String get() = SOURCE_PREFIX + id
 
@@ -27,6 +32,27 @@ data class OpdsServer(
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("name", name).put("url", url)
         .put("username", username).put("password", SecretBox.seal(password))
+        .apply { if (idUrl.isNotEmpty()) put("idUrl", idUrl) }
+
+    /** An address as it is written in ids. */
+    fun toId(address: String): String = swapRoot(address, url, idUrl)
+
+    /** An address taken from an id, as the server is reached now. */
+    fun fromId(address: String): String = swapRoot(address, idUrl, url)
+
+    private fun swapRoot(address: String, from: String, to: String): String {
+        val old = from.trimEnd('/')
+        if (idUrl.isEmpty() || !address.startsWith(old)) return address
+        val rest = address.substring(old.length)
+        return if (rest.isEmpty() || rest[0] in "/?") to.trimEnd('/') + rest else address
+    }
+
+    /** Same server and catalog, whatever the key in the address. */
+    fun sameCatalog(other: String): Boolean =
+        PersonalUrls.host(url) == PersonalUrls.host(other) && url.substringAfter("://").substringBefore('/') == other.substringAfter("://").substringBefore('/') &&
+            shape(url) == shape(other)
+
+    private fun shape(address: String) = PersonalUrls.conceal(address).replace(Regex("""\{#[0-9a-f]+\}"""), "{key}").trimEnd('/')
 
     companion object {
         const val SOURCE_PREFIX = "opds-"
@@ -36,7 +62,8 @@ data class OpdsServer(
             name = o.optString("name"),
             url = o.getString("url"),
             username = o.optString("username"),
-            password = SecretBox.open(o.optString("password"))
+            password = SecretBox.open(o.optString("password")),
+            idUrl = o.optString("idUrl")
         )
 
         fun listToJson(list: List<OpdsServer>): String = JSONArray().apply { list.forEach { put(it.toJson()) } }.toString()
@@ -45,7 +72,8 @@ data class OpdsServer(
             if (text.isNullOrBlank()) return emptyList()
             return runCatching {
                 val arr = JSONArray(text)
-                (0 until arr.length()).map { fromJson(arr.getJSONObject(it)) }
+                // A damaged entry is skipped; the other servers stay.
+                (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { o -> runCatching { fromJson(o) }.getOrNull() } }
             }.getOrDefault(emptyList())
         }
 

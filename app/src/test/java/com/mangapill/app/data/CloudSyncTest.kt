@@ -6,13 +6,7 @@ import com.mangapill.app.data.sync.CloudSync
 import com.mangapill.app.data.sync.CollectionSpec
 import com.mangapill.app.data.sync.KeyValueStore
 import kotlinx.coroutines.runBlocking
-import okhttp3.Interceptor
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
-import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -61,38 +55,7 @@ class CloudSyncTest {
     @Test fun numbersCompareEqualWhateverTheirType() =
         assertEquals(CloudMerge.canonical(JSONObject("""{"n":5,"m":1.5}""")), CloudMerge.canonical(JSONObject().put("m", 1.5f.toDouble()).put("n", 5.0)))
 
-    /** A stand-in for the Supabase endpoints the client uses. */
-    private class FakeServer : Interceptor {
-        val rows = LinkedHashMap<String, Any>()
-        val calls = ArrayList<String>()
-        override fun intercept(chain: Interceptor.Chain): Response {
-            val request = chain.request()
-            val path = request.url.encodedPath
-            calls += "${request.method} $path"
-            val body = request.body?.let { Buffer().also(it::writeTo).readUtf8() }.orEmpty()
-            fun answer(code: Int, text: String) = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code)
-                .message("x").body(text.toResponseBody("application/json".toMediaType())).build()
-            return when {
-                path.startsWith("/auth/v1/token") ->
-                    if (body.contains("\"wrong\"")) answer(400, """{"msg":"Invalid login credentials"}""")
-                    else answer(200, """{"access_token":"tok","refresh_token":"ref","expires_in":3600,"user":{"id":"u1","email":"a@b.c"}}""")
-                path.startsWith("/auth/v1/signup") ->
-                    // Supabase: an already confirmed email gets an obfuscated user without identities and no email.
-                    if (body.contains("taken@b.c")) answer(200, """{"id":"fake","email":"taken@b.c","identities":[]}""")
-                    else answer(200, """{"id":"new","email":"new@b.c","identities":[{"provider":"email"}]}""")
-                path.startsWith("/rest/v1/user_data") && request.method == "GET" ->
-                    answer(200, JSONArray(rows.map { (k, v) -> JSONObject().put("kind", k).put("data", v) }).toString())
-                path.startsWith("/rest/v1/user_data") -> {
-                    val posted = JSONArray(body)
-                    for (i in 0 until posted.length()) posted.getJSONObject(i).let { rows[it.getString("kind")] = it.get("data") }
-                    answer(201, "")
-                }
-                else -> answer(404, "{}")
-            }
-        }
-    }
-
-    private class Device(server: FakeServer, var history: JSONArray, var bookmarks: JSONArray, specs: Map<String, CollectionSpec>) {
+    private class Device(server: FakeCloud, var history: JSONArray, var bookmarks: JSONArray, specs: Map<String, CollectionSpec>) {
         private val kv = HashMap<String, String>()
         val sync = CloudSync(
             "https://project.supabase.test", "k".repeat(40), "mangapill", specs,
@@ -107,7 +70,7 @@ class CloudSyncTest {
     }
 
     @Test fun twoDevicesOnOneAccountEndUpWithTheSameData() = runBlocking {
-        val server = FakeServer()
+        val server = FakeCloud()
         val specs = mapOf("history" to history, "bookmarks" to list)
         val phone = Device(server, arr("""[{"id":"1","at":5}]"""), arr("""[{"id":"a"}]"""), specs)
         val tablet = Device(server, arr("""[{"id":"2","at":7}]"""), arr("[]"), specs)
@@ -128,7 +91,7 @@ class CloudSyncTest {
     }
 
     @Test fun createAccountForATakenEmailSaysSoInsteadOfWaitingForACode() = runBlocking {
-        val phone = Device(FakeServer(), arr("[]"), arr("[]"), mapOf("history" to history, "bookmarks" to list))
+        val phone = Device(FakeCloud(), arr("[]"), arr("[]"), mapOf("history" to history, "bookmarks" to list))
         try {
             phone.sync.signUp("taken@b.c", "secret1")
             fail("an existing account should be reported")
@@ -140,7 +103,7 @@ class CloudSyncTest {
     }
 
     @Test fun aWrongPasswordIsReportedAndNothingIsSynced() = runBlocking {
-        val server = FakeServer()
+        val server = FakeCloud()
         val phone = Device(server, arr("[]"), arr("[]"), mapOf("history" to history, "bookmarks" to list))
         try {
             phone.sync.signIn("a@b.c", "wrong")

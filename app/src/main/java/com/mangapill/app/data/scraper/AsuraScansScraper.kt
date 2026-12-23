@@ -38,7 +38,7 @@ class AsuraScansScraper : BaseScraper() {
 
     override suspend fun getMangaDetails(sourceMangaId: String): Manga {
         val path = normalizeMangaPath(sourceMangaId)
-        val doc = fetchDocument("/$path")
+        val doc = fetchTitlePage("/$path")
 
         val title = doc.selectFirst("h1, h2, meta[property=og:title]")?.let {
             if (it.tagName() == "meta") it.attr("content").substringBefore(" |") else it.text()
@@ -76,7 +76,7 @@ class AsuraScansScraper : BaseScraper() {
 
     override suspend fun getChapterList(sourceMangaId: String): List<Chapter> {
         val path = normalizeMangaPath(sourceMangaId)
-        val doc = fetchDocument("/$path")
+        val doc = fetchTitlePage("/$path")
         val seen = HashSet<String>()
         val chapters = ArrayList<Chapter>()
 

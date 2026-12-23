@@ -58,12 +58,27 @@ class AppPrefs(context: Context) {
 
     fun removeOpdsServer(id: String) {
         val removed = _opdsServers.value.firstOrNull { it.id == id } ?: return
+        // Remembered without its sign-in, so adding it again reconnects its history and downloads.
+        val gone = OpdsServer.listFromJson(sp.getString(KEY_OPDS_REMOVED, null)).filterNot { it.id == id } + removed.copy(username = "", password = "")
+        sp.edit().putString(KEY_OPDS_REMOVED, OpdsServer.listToJson(gone.takeLast(10))).apply()
         storeServers(_opdsServers.value - removed)
         val nextEnabled = _enabledSources.value - removed.sourceId
         // Never leave zero sources enabled: fall back to the stable built-ins.
         val safe = nextEnabled.ifEmpty { SourceRegistry.builtIn.filterNot { it.isExperimental }.map { it.sourceId }.toSet() }
         _enabledSources.value = safe
         sp.edit().putStringSet(KEY_ENABLED, safe).apply()
+    }
+
+    /**
+     * [server] as a new entry, or under the id it had before when it was removed earlier (the same
+     * catalog, even with a new key in its address): its history, My List and downloads go by that id.
+     */
+    fun reconnected(server: OpdsServer): OpdsServer {
+        val inUse = _opdsServers.value.map { it.id }.toSet()
+        val before = OpdsServer.listFromJson(sp.getString(KEY_OPDS_REMOVED, null))
+            .lastOrNull { it.id !in inUse && it.sameCatalog(server.url) } ?: return server
+        val idUrl = before.idUrl.ifEmpty { before.url }
+        return server.copy(id = before.id, idUrl = if (idUrl == server.url) "" else idUrl)
     }
 
     private fun storeServers(list: List<OpdsServer>) {
@@ -190,8 +205,21 @@ class AppPrefs(context: Context) {
         }?.toMap().orEmpty()
 
     fun setChapterMarks(marks: Map<String, Float>) {
-        sp.edit().putString(KEY_CHAPTER_MARKS, marks.entries.take(200).joinToString("\n") { "${it.key}=${it.value}" }).apply()
+        sp.edit().putString(KEY_CHAPTER_MARKS, marks.entries.toList().takeLast(200).joinToString("\n") { "${it.key}=${it.value}" }).apply()
     }
+
+    // Its own file: a rail is rewritten often and is much larger than a setting.
+    private val rails = context.getSharedPreferences("mangapill_rails", Context.MODE_PRIVATE)
+
+    /** What a Home rail showed last, for when it cannot load (see HomeRails.kt). */
+    fun savedRail(name: String): String? = rails.getString(name, null)
+
+    fun saveRail(name: String, json: String) = rails.edit().putString(name, json).apply()
+
+    /** When titles nobody follows were last removed from the database. */
+    var titlesCleanedAt: Long
+        get() = sp.getLong(KEY_TITLES_CLEANED, 0L)
+        set(value) = sp.edit().putLong(KEY_TITLES_CLEANED, value).apply()
 
     private val _remoteDisabled = MutableStateFlow(sp.getStringSet(KEY_REMOTE_DISABLED, null)?.toSet().orEmpty())
     /** Sources switched off remotely (sources-config.json in the repository), so a broken one can be skipped without a release. */
@@ -223,6 +251,7 @@ class AppPrefs(context: Context) {
         const val KEY_ENABLED = "enabled_sources"
         const val KEY_RECENTS = "recent_searches"
         const val KEY_OPDS = "opds_servers"
+        const val KEY_OPDS_REMOVED = "opds_servers_removed"
         const val KEY_READER_MODE = "reader_mode"
         const val KEY_THEME = "theme"
         const val KEY_CLEAR_GLASS = "clear_glass"
@@ -236,6 +265,7 @@ class AppPrefs(context: Context) {
         const val KEY_SERIES_MODES = "series_reader_modes"
         const val KEY_REMOTE_DISABLED = "remote_disabled_sources"
         const val KEY_REMOTE_FETCHED = "remote_config_fetched_at"
+        const val KEY_TITLES_CLEANED = "titles_cleaned_at"
         const val MAX_NOT_INTERESTED = 400
         const val MAX_RECENTS = 8
     }

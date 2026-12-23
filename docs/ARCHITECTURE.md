@@ -56,6 +56,21 @@ Images are loaded by Coil with the Referer each source's CDN expects (`BaseScrap
    filters the site really honours.
 3. Register it in `SourceRegistry`. Mark it `isExperimental = true` until it is verified on a device.
 
+## Sync between devices
+
+`data/sync/CloudSync.kt` pulls the account's rows, merges them with this device (`CloudMerge`, three-way) and
+pushes what changed. Rules worth keeping:
+
+* **Conditional writes**: a row is updated only while its `updated_at` is still the one that was read, and a new
+  row is inserted only if no other device added it first. Otherwise the sync starts over, so two devices at once
+  do not erase each other's reading. The table needs no change for this.
+* **Personal servers stay private**: their titles and chapters are identified by address, and Kavita puts a key in
+  the address. `LibrarySync.upgrade` conceals those ids (`PersonalUrls`) in what is sent and in what older versions
+  stored; the database keeps the real ids. Error reports use the same rules.
+* **Another account**: the account a library was last synced with is remembered. When a different one signs in,
+  nothing is synced until the reader chooses to add the library, replace it or sign out.
+* **Tokens** are encrypted with the Android Keystore (`SealedStore`).
+
 ## OPDS servers (the stable provider)
 
 Site scrapers break whenever a site changes its HTML or adds Cloudflare. OPDS is an open catalog

@@ -24,8 +24,16 @@ interface MangaDao {
     @Query("SELECT * FROM mangas WHERE id IN (:ids)")
     suspend fun getMangasByIds(ids: List<String>): List<MangaEntity>
 
-    @Query("SELECT * FROM mangas ORDER BY cachedAt DESC LIMIT :limit")
-    suspend fun getRecentManga(limit: Int): List<MangaEntity>
+    /** Titles last seen before [before] that are neither in history nor in My List. */
+    @Query("SELECT * FROM mangas WHERE cachedAt < :before AND $UNUSED")
+    suspend fun getUnusedMangas(before: Long): List<MangaEntity>
+
+    @Query("DELETE FROM mangas WHERE id IN (:ids) AND cachedAt < :before AND $UNUSED")
+    suspend fun deleteUnusedMangas(ids: List<String>, before: Long)
+
+    companion object {
+        const val UNUSED = "id NOT IN (SELECT mangaId FROM reading_history) AND id NOT IN (SELECT mangaId FROM bookmarks)"
+    }
 }
 
 @Dao

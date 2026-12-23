@@ -36,11 +36,29 @@ object ErrorText {
             msg.contains("HTTP 429") -> "The source is busy. Wait a minute and try again."
             msg.contains("HTTP 403") -> "The source refused the request. Try again later or switch source."
             Regex("HTTP 5\\d\\d").containsMatchIn(msg) -> "The source is having problems. Try again later."
-            // Messages the scrapers write themselves are readable ("… does not offer search").
-            error is ScraperException && msg.isNotBlank() && msg.length <= 140 && !msg.contains("://") -> msg
+            // Messages the app writes for the reader themselves are readable ("… does not offer search").
+            error is ScraperException && error.readable && msg.isNotBlank() && msg.length <= 140 && !msg.contains("://") -> msg
             error is IOException -> "Couldn't reach the source. Check your connection and try again."
             else -> GENERIC
         }
+    }
+
+    /** The same for sign-in and sync: the server's own message (wrong password...) or plain words. */
+    fun describeSync(error: Throwable): String = when {
+        error is com.mangapill.app.data.sync.CloudException && error.forPeople -> error.message.orEmpty()
+        error is com.mangapill.app.data.sync.CloudException && error.status == 429 -> "Too many attempts. Wait a minute and try again."
+        error is com.mangapill.app.data.sync.CloudException -> "The sync server is having problems. Try again later."
+        describe(error) == OFFLINE -> OFFLINE
+        error is IOException -> "Couldn't reach the sync server. Check your connection and try again."
+        else -> GENERIC
+    }
+
+    /** The same for app updates. */
+    fun describeUpdate(error: Throwable?): String = when {
+        error is com.mangapill.app.data.update.UpdateException -> error.message.orEmpty()
+        error != null && describe(error) == OFFLINE -> OFFLINE
+        error is IOException -> "Couldn't reach GitHub. Check your connection and try again."
+        else -> GENERIC
     }
 
     /** One line per failed source, e.g. "MangaDex: No internet connection…"; identical reasons collapse. */
