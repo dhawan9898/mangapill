@@ -107,6 +107,15 @@ class AppPrefs(context: Context) {
             if (i <= 0) null else ReaderMode.entries.firstOrNull { it.name == line.substring(i + 1) }?.let { line.substring(0, i) to it }
         }?.toMap().orEmpty()
 
+    /** Series whose chapters are listed oldest first (newest first is the default). */
+    fun isOldestFirst(key: String): Boolean = key in sp.getString(KEY_OLDEST_FIRST, null).orEmpty().split('\n')
+
+    fun setOldestFirst(key: String, on: Boolean) {
+        val others = sp.getString(KEY_OLDEST_FIRST, null).orEmpty().split('\n').filter { it.isNotEmpty() && it != key }
+        // Bounded: the series sorted last are kept.
+        sp.edit().putString(KEY_OLDEST_FIRST, (if (on) others + key else others).takeLast(MAX_OLDEST_FIRST).joinToString("\n")).apply()
+    }
+
     private val _theme = MutableStateFlow(
         AppTheme.entries.firstOrNull { it.name == sp.getString(KEY_THEME, null) } ?: AppTheme.DARK
     )
@@ -250,6 +259,8 @@ class AppPrefs(context: Context) {
         const val KEY_CHAPTER_MARKS = "chapter_marks"
         const val KEY_SERIES_MODES = "series_reader_modes"
         const val KEY_PEEK_TIP = "peek_tip_seen"
+        const val KEY_OLDEST_FIRST = "series_oldest_first"
+        const val MAX_OLDEST_FIRST = 500
         const val KEY_REMOTE_DISABLED = "remote_disabled_sources"
         const val KEY_REMOTE_FETCHED = "remote_config_fetched_at"
         const val MAX_NOT_INTERESTED = 400

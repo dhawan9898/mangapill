@@ -68,6 +68,8 @@ android {
     testOptions {
         // android.* calls that are not mocked return defaults instead of throwing.
         unitTests.isReturnDefaultValues = true
+        // Database and screen tests run on Robolectric.
+        unitTests.isIncludeAndroidResources = true
     }
     packaging {
         resources {
@@ -115,4 +117,11 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // Android's org.json is a stub in unit tests; the real library stands in for it.
     testImplementation("org.json:json:20240303")
+    // A simulated Android, for tests of the database and of Compose screens.
+    testImplementation("org.robolectric:robolectric:4.12.2")
+    testImplementation("androidx.test:core:1.5.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

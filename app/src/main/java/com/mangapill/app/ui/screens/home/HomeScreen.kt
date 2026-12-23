@@ -1,7 +1,6 @@
 package com.mangapill.app.ui.screens.home
 
 import com.mangapill.app.ui.theme.TextSecondary
-import com.mangapill.app.ui.screens.details.pickStartChapter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -62,7 +61,9 @@ import com.mangapill.app.ui.components.glass.liquidGlass
 import com.mangapill.app.ui.components.manga.IntroCardSheet
 import com.mangapill.app.ui.navigation.bottomContentPadding
 import com.mangapill.app.ui.theme.TextPrimary
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Home, laid out like AniStream's and CineStream's: the wordmark with Categories and Search, a
@@ -108,11 +109,11 @@ fun HomeScreen(
             openingKey = m.key
             scope.launch {
                 try {
-                    val chapter = runCatching {
-                        val chapters = repository.getChapterList(m.sourceId, m.id)
-                        pickStartChapter(chapters, repository.getReadingHistoryOnce(m.sourceId, m.id)?.chapterId)
-                    }.getOrNull()
-                    if (chapter != null) onReadChapter(m, chapter) else onMangaSelect(m)
+                    val chapter = runCatching { repository.chapterToRead(m.sourceId, m.id) }.getOrNull()
+                    // Navigation must happen on the main thread, whichever thread the lookup ended on.
+                    withContext(Dispatchers.Main.immediate) {
+                        if (chapter != null) onReadChapter(m, chapter) else onMangaSelect(m)
+                    }
                 } finally {
                     openingKey = null
                 }

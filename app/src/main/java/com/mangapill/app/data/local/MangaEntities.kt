@@ -32,6 +32,7 @@ data class ChapterEntity(
     val url: String
 )
 
+/** Where a series is resumed: one row per series. What was read of each chapter is in [ChapterProgressEntity]. */
 @Entity(tableName = "reading_history")
 data class ReadingHistoryEntity(
     @PrimaryKey val mangaId: String,
@@ -40,6 +41,28 @@ data class ReadingHistoryEntity(
     val lastReadPage: Int,
     val scrollPercentage: Float,
     val lastReadAt: Long
+)
+
+/** How far one chapter was read. [finished] stays true when the chapter is opened again. */
+@Entity(tableName = "chapter_progress", primaryKeys = ["mangaId", "chapterId"])
+data class ChapterProgressEntity(
+    val mangaId: String,
+    val chapterId: String,
+    val chapterNumber: Float,
+    val lastReadPage: Int,
+    val scrollPercentage: Float,
+    val finished: Boolean,
+    val lastReadAt: Long
+)
+
+/**
+ * Every chapter numbered below [readBelow] counts as read. Written once for a series whose earlier
+ * chapters were read before progress was kept per chapter, so their ticks survive the update.
+ */
+@Entity(tableName = "read_marks")
+data class ReadMarkEntity(
+    @PrimaryKey val mangaId: String,
+    val readBelow: Float
 )
 
 @Entity(tableName = "bookmarks")
@@ -58,6 +81,9 @@ data class HistoryRow(
     val scrollPercentage: Float,
     val lastReadAt: Long
 )
+
+/** The highest chapter number opened in a series. */
+data class FurthestChapter(val mangaId: String, val chapterNumber: Float)
 
 class DatabaseConverters {
     @TypeConverter
