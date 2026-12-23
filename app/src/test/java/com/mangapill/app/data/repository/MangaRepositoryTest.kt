@@ -125,12 +125,13 @@ class MangaRepositoryTest {
     @Test fun aBorrowedChapterOpensOnAThirdSourceWhenItsOwnIsDown() = runBlocking {
         prefs.setRemoteDisabledSources(setOf("mangapill", "mangadex", "asurascans", "flamecomics", "manhuaplus", "comick"))
         try {
-            addServer("down"); addServer("up")
+            // Its own source is a local server too: a real one could answer with another title.
+            val own = addServer("own"); addServer("down"); addServer("up")
             site["/up/"] = feed("""<link rel="search" type="application/atom+xml" href="/up/find?q={searchTerms}"/>""", series("/s/1", "Berserk"))
             site["/up/find?q=Berserk"] = feed(series("/s/1", "Berserk"))
             site["/s/1"] = feed(book("b1"), book("b2"))
-            seed(manga("comick", "x", "Berserk"))
-            val pages = repo.loadChapter("comick", "x", "m|opds-down|m:$base/gone", 2f)
+            val title = manga(own.sourceId, "s:$base/own/gone", "Berserk"); seed(title)
+            val pages = repo.loadChapter(title.sourceId, title.id, "m|opds-down|m:$base/gone", 2f)
             assertEquals("up", pages.servedBy)
             assertEquals("$base/pages/b2/0", pages.pages.first().imageUrl)
         } finally { prefs.setRemoteDisabledSources(emptySet()) }
