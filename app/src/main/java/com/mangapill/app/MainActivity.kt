@@ -217,7 +217,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         composable(NavigationDestination.LIBRARY.route) {
-                            LibraryScreen(repository = repository, onMangaSelect = openManga, onContinue = continueReading, onBrowse = { navController.navigateToTab(NavigationDestination.HOME) })
+                            LibraryScreen(repository = repository, onMangaSelect = openManga, onContinue = continueReading, onBrowse = { navController.navigateToTab(NavigationDestination.HOME) }, onReadChapter = readChapter)
                         }
 
                         composable(NavigationDestination.SETTINGS.route) {
