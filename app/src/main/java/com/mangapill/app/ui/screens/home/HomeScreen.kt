@@ -208,7 +208,7 @@ fun HomeScreen(
 
         if (history.isNotEmpty()) {
             item(key = "continue") {
-                Box(Modifier.padding(horizontal = 16.dp)) { ContinueReadingRow(history.take(10), onContinue) }
+                Box(Modifier.padding(horizontal = 16.dp)) { ContinueReadingRow(history.take(10), onContinue) { readNow(it.manga) } }
             }
         }
 

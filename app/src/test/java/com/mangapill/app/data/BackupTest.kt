@@ -15,6 +15,8 @@ import com.mangapill.app.data.model.ReaderMode
 import com.mangapill.app.data.opds.OpdsServer
 import com.mangapill.app.data.prefs.AppPrefs
 import com.mangapill.app.data.sync.LibrarySync
+import com.mangapill.app.ui.screens.reader.PageFit
+import com.mangapill.app.ui.screens.reader.ReaderPrefs
 import com.mangapill.app.ui.theme.AppTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -63,10 +65,13 @@ class BackupTest {
         prefs.setReaderMode(ReaderMode.WEBTOON)
         prefs.setOldestFirst("mangapill:1", true)
         prefs.addNotInterested("mangapill:9")
-        val file = Backup(db, prefs).export()
+        val reader = ReaderPrefs.get(ctx).apply { setPageFit(PageFit.WIDTH); setVolumeKeys(true) }
+        val file = Backup(db, prefs, reader = reader).export()
+        reader.setPageFit(PageFit.SCREEN); reader.setVolumeKeys(false)
 
         val (fresh, freshPrefs) = newPhone()
-        val result = Backup(fresh, freshPrefs).restore(file)
+        val result = Backup(fresh, freshPrefs, reader = reader).restore(file)
+        assertEquals(PageFit.WIDTH to true, reader.pageFit.value to reader.volumeKeys.value)
         assertEquals(1 to 1, result.saved to result.history)
         assertEquals("Title", fresh.mangaDao().getMangaById("mangapill:1")!!.title)
         assertEquals(BookmarkEntity("mangapill:1", "COMPLETED", 1000, 1001), fresh.bookmarkDao().getBookmarkOnce("mangapill:1"))

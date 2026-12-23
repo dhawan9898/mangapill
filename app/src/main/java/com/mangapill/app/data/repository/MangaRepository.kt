@@ -77,7 +77,7 @@ data class SourceResults(
 
 data class Recommendation(val seed: Manga, val genre: String, val items: List<Manga>)
 
-class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val downloads: ChapterDownloads? = null) {
+class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val downloads: ChapterDownloads? = null) {
 
     /** Built-in sources plus the user's OPDS servers; re-read after servers are added or removed. */
     val sources: List<SourceInfo>
@@ -406,7 +406,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         resumeTarget(getChapterList(sourceId, mangaId), seriesProgress(sourceId, mangaId).first())?.chapter
 
     /** The chapters a source itself lists (no fallback), for looking a title up elsewhere. */
-    private suspend fun ownChapterList(sourceId: String, mangaId: String): List<Chapter> =
+    internal suspend fun ownChapterList(sourceId: String, mangaId: String): List<Chapter> =
         cached("own-chapters:$sourceId:$mangaId", 10 * 60_000L) { scraper(sourceId).getChapterList(mangaId) }
 
     private suspend fun mirrorChapterList(sourceId: String, mangaId: String): List<Chapter>? {
@@ -589,6 +589,9 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         null
     }
 
+    /** The other sources a series can be moved to (see SourceMove.kt). */
+    internal fun moveTargets(sourceId: String): List<BaseScraper> = mirrorCandidates(exclude = sourceId)
+
     /** Sources that serve pages: the enabled ones first, then the stable built-ins that are switched off. */
     private fun mirrorCandidates(exclude: String): List<BaseScraper> {
         val enabled = enabledScrapers()
@@ -608,7 +611,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
      * Saves titles for offline use. A list entry often carries only a name and a cover: what is
      * already known about the title (synopsis, genres, rating...) is kept where the new copy has nothing.
      */
-    private suspend fun store(mangas: List<Manga>) = db.withTransaction {
+    internal suspend fun store(mangas: List<Manga>) = db.withTransaction {
         val known = mangas.map { it.key }.distinct().chunked(500).flatMap { db.mangaDao().getMangasByIds(it) }.associateBy { it.id }
         db.mangaDao().insertMangas(mangas.map { it.toEntity().completedBy(known[it.key]) })
     }
@@ -705,7 +708,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
                 val place = dao.getHistoryOnce(k)
                 // Read before progress was kept per chapter, or on another device: what came before
                 // that place counts as read, as it always did.
-                if (place != null && dao.countChapterProgress(k) == 0) {
+                if (place != null && dao.countChapterProgress(k) == 0 && dao.getReadMarkOnce(k) == null) {
                     dao.upsertReadMark(ReadMarkEntity(k, place.chapterNumber))
                     dao.upsertChapterProgress(place.toChapterProgress())
                 }

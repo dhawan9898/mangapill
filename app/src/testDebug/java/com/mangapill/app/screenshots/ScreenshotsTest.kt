@@ -139,6 +139,10 @@ class ScreenshotsTest {
         step("$prefix-backup") { rule.onNodeWithText("Clear search history").performScrollTo() }
     }
 
+    @Test fun savedDetails() {
+        seed(); launch(); tap("Library"); settle(); tap("Lantern Keeper"); settle(9000); shot("54-saved-details")
+        step("55-saved-details-category") { rule.onNodeWithText("In My List", substring = true).performClick() }
+    }
     @Test fun updates() = updatesTour("50")
     @Test fun updatesSettings() = settingsTour("51")
     @Test @Config(qualifiers = "w320dp-h568dp-port-xhdpi", fontScale = 1.3f) fun smallUpdates() = updatesTour("52")

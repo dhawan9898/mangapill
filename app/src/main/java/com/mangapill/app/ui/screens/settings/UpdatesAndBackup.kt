@@ -28,6 +28,7 @@ import com.mangapill.app.ui.components.ConfirmDialog
 import com.mangapill.app.ui.components.SettingsCard
 import com.mangapill.app.ui.components.ToggleRow
 import com.mangapill.app.ui.screens.library.rememberNotificationRequest
+import com.mangapill.app.ui.screens.reader.ReaderPrefs
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -71,7 +72,7 @@ internal fun NewChapterSettings(repository: MangaRepository) {
 internal fun BackupSettings(repository: MangaRepository) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val backup = remember { Backup(AppDatabase.getInstance(context), repository.prefs, DownloadSettings.get(context)) }
+    val backup = remember { Backup(AppDatabase.getInstance(context), repository.prefs, DownloadSettings.get(context), ReaderPrefs.get(context)) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<String?>(null) }

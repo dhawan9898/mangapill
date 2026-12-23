@@ -14,6 +14,8 @@ import com.mangapill.app.data.sync.LibrarySync.toBookmark
 import com.mangapill.app.data.sync.LibrarySync.toHistory
 import com.mangapill.app.data.sync.LibrarySync.toJson
 import com.mangapill.app.data.sync.LibrarySync.toManga
+import com.mangapill.app.ui.screens.reader.PageFit
+import com.mangapill.app.ui.screens.reader.ReaderPrefs
 import com.mangapill.app.ui.theme.AppTheme
 import org.json.JSONArray
 import org.json.JSONException
@@ -35,7 +37,8 @@ data class RestoreResult(val saved: Int, val history: Int, val serversToAdd: Lis
 class Backup(
     private val db: AppDatabase,
     private val prefs: AppPrefs,
-    private val downloads: DownloadSettings? = null
+    private val downloads: DownloadSettings? = null,
+    private val reader: ReaderPrefs? = null
 ) {
     suspend fun export(now: Long = System.currentTimeMillis()): String {
         val history = ArrayList<JSONObject>()
@@ -112,6 +115,10 @@ class Backup(
         .put("notInterested", JSONArray(prefs.notInterested.value.map { conceal(it, it) }))
         .put("pickedGenres", JSONArray(prefs.pickedGenres.value))
         .apply {
+            reader?.let {
+                put("pageFit", it.pageFit.value.name).put("volumeKeys", it.volumeKeys.value)
+                    .put("continuousReading", it.continuous.value).put("brightness", it.brightness.value.toDouble())
+            }
             downloads?.let { put("wifiOnly", it.wifiOnly.value).put("prefetchOnMobile", it.prefetchOnMobile.value) }
         }
 
@@ -262,6 +269,12 @@ class Backup(
         s.optJSONArray("oldestFirst").strings().forEach { prefs.setOldestFirst(id(it), true) }
         s.optJSONArray("notInterested").strings().forEach { prefs.addNotInterested(id(it)) }
         s.optJSONArray("pickedGenres").strings().takeIf { it.isNotEmpty() }?.let(prefs::setPickedGenres)
+        reader?.let { r ->
+            PageFit.entries.firstOrNull { it.name == s.optString("pageFit") }?.let(r::setPageFit)
+            flag("volumeKeys", r::setVolumeKeys)
+            flag("continuousReading", r::setContinuous)
+            if (s.has("brightness")) r.setBrightness(s.optDouble("brightness", -1.0).toFloat())
+        }
         downloads?.let { d ->
             flag("wifiOnly") { if (it != d.wifiOnly.value) d.setWifiOnly(it) }
             flag("prefetchOnMobile", d::setPrefetchOnMobile)
