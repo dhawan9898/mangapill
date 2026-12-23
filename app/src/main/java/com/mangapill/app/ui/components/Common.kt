@@ -1,5 +1,6 @@
 package com.mangapill.app.ui.components
 
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.mangapill.app.ui.theme.LocalPalette
 import com.mangapill.app.ui.theme.OledCard
 import com.mangapill.app.ui.theme.OnImage
@@ -227,7 +228,8 @@ fun SectionHeader(
                 color = PurpleAccent,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAction).padding(6.dp)
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAction)
+                    .minimumInteractiveComponentSize().padding(6.dp)
             )
         }
     }

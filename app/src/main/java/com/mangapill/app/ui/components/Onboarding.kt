@@ -1,5 +1,7 @@
 package com.mangapill.app.ui.components
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -46,15 +48,18 @@ fun GenreOnboardingSheet(onDone: (List<String>) -> Unit) {
             Spacer(Modifier.height(6.dp))
             Text("Pick up to $MAX_PICKS genres you like, and Home starts with them. Your picks stay on this device.", color = TextSecondary, fontSize = 14.sp)
             Spacer(Modifier.height(16.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Genres.all.forEach { g ->
-                    val on = g.slug in picked
-                    GlassChip(
-                        label = g.name,
-                        selected = on,
-                        leading = if (on) Icons.Default.Check else null,
-                        onClick = { if (on) picked.remove(g.slug) else if (picked.size < MAX_PICKS) picked.add(g.slug) }
-                    )
+            // The genres scroll so Skip and Continue stay on screen.
+            androidx.compose.foundation.layout.Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Genres.all.forEach { g ->
+                        val on = g.slug in picked
+                        GlassChip(
+                            label = g.name,
+                            selected = on,
+                            leading = if (on) Icons.Default.Check else null,
+                            onClick = { if (on) picked.remove(g.slug) else if (picked.size < MAX_PICKS) picked.add(g.slug) }
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(20.dp))

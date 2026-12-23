@@ -71,6 +71,8 @@ import com.mangapill.app.data.model.PageImage
 import com.mangapill.app.data.model.ReaderMode
 import com.mangapill.app.data.model.ReadingHistory
 import com.mangapill.app.data.repository.MangaRepository
+import com.mangapill.app.data.repository.chapterAfter
+import com.mangapill.app.data.repository.chapterBefore
 import com.mangapill.app.ui.components.StateMessage
 import com.mangapill.app.ui.components.friendlyError
 import com.mangapill.app.ui.components.shimmer
@@ -109,6 +111,8 @@ private fun ReaderContent(
 ) {
     var pages by remember { mutableStateOf<List<PageImage>>(emptyList()) }
     var chapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
+    var chaptersState by remember { mutableStateOf(ChapterListState.LOADING) }
+    var chaptersTick by remember { mutableIntStateOf(0) }
     var startPage by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -137,8 +141,7 @@ private fun ReaderContent(
         loading = true
         error = null
         try {
-            val resume = repository.getReadingHistoryOnce(sourceId, mangaId)
-            startPage = if (resume != null && resume.chapterId == chapterId) (resume.lastReadPage - 1).coerceAtLeast(0) else 0
+            startPage = (repository.startPageOf(sourceId, mangaId, chapterId) - 1).coerceAtLeast(0)
             val loaded = repository.loadChapter(sourceId, mangaId, chapterId, chapterNumber)
             pages = loaded.pages
             servedBy = loaded.servedBy
@@ -153,14 +156,25 @@ private fun ReaderContent(
         } finally {
             loading = false
         }
-        // Only needed for prev/next; a failure here just hides those buttons.
-        chapters = runCatching { repository.getChapterList(sourceId, mangaId) }.getOrDefault(emptyList())
     }
 
-    // chapters are newest-first: the "next" chapter is the one before it in the list.
-    val index = chapters.indexOfFirst { it.id == chapterId }
-    val nextChapter = if (index > 0) chapters[index - 1] else null
-    val previousChapter = if (index >= 0 && index < chapters.lastIndex) chapters[index + 1] else null
+    // Only needed for prev/next. Not knowing the next chapter is not the same as there being none:
+    // the end of the chapter says which it is.
+    LaunchedEffect(sourceId, mangaId, chaptersTick) {
+        chaptersState = ChapterListState.LOADING
+        chapters = try {
+            repository.getChapterList(sourceId, mangaId, force = chaptersTick > 0)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+        // A list without a single chapter, while one is being read, did not load either.
+        chaptersState = if (chapters.isEmpty()) ChapterListState.FAILED else ChapterListState.LOADED
+    }
+
+    val nextChapter = remember(chapters, chapterId) { chapterAfter(chapters, chapterId, chapterNumber) }
+    val previousChapter = remember(chapters, chapterId) { chapterBefore(chapters, chapterId, chapterNumber) }
 
     val context = LocalContext.current
     val view = LocalView.current
@@ -277,7 +291,12 @@ private fun ReaderContent(
                 LaunchedEffect(listState, pages) {
                     // The end card is the item after the last page: it must not be saved as a page (resuming
                     // would open on the end card instead of the last page), same cap as the paged reader.
-                    snapshotFlow { listState.firstVisibleItemIndex }.distinctUntilChanged().collect { currentPage = (it + 1).coerceAtMost(pages.size) }
+                    // Once the end card is in view the last page has been read, even when it is too short
+                    // to reach the top of the screen.
+                    snapshotFlow {
+                        val atEnd = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index == pages.size
+                        if (atEnd) pages.size else (listState.firstVisibleItemIndex + 1).coerceAtMost(pages.size)
+                    }.distinctUntilChanged().collect { currentPage = it }
                 }
                 SideEffect {
                     overflowHandler = { o -> listState.dispatchRawDelta(-o.y / zoom.scale) }
@@ -286,8 +305,9 @@ private fun ReaderContent(
                     itemsIndexed(pages, key = { _, p -> p.pageNumber }) { _, page ->
                         PageImageView(page, ContentScale.FillWidth, Modifier.fillMaxWidth(), minHeight = 480, tallStrip = true)
                     }
+                    // Clear of the controls at the bottom of the screen.
                     item {
-                        ChapterEndCard(nextChapter, onOpenChapter)
+                        Box(Modifier.navigationBarsPadding().padding(bottom = 56.dp)) { ChapterEndCard(nextChapter, chaptersState, onOpenChapter, onRetry = { chaptersTick++ }) }
                     }
                 }
             }
@@ -321,7 +341,7 @@ private fun ReaderContent(
                     if (i < pages.size) {
                         PageImageView(pages[i], ContentScale.Fit, Modifier.fillMaxSize(), minHeight = 0)
                     } else {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { ChapterEndCard(nextChapter, onOpenChapter) }
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { ChapterEndCard(nextChapter, chaptersState, onOpenChapter, onRetry = { chaptersTick++ }) }
                     }
                 }
             }
@@ -453,8 +473,10 @@ private fun PageImageView(page: PageImage, scale: ContentScale, modifier: Modifi
     )
 }
 
+internal enum class ChapterListState { LOADING, FAILED, LOADED }
+
 @Composable
-private fun ChapterEndCard(next: Chapter?, onOpen: (Chapter) -> Unit) {
+internal fun ChapterEndCard(next: Chapter?, list: ChapterListState, onOpen: (Chapter) -> Unit, onRetry: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
         if (next != null) {
             Text(
@@ -467,8 +489,23 @@ private fun ChapterEndCard(next: Chapter?, onOpen: (Chapter) -> Unit) {
                     .clickable { onOpen(next) }
                     .padding(horizontal = 24.dp, vertical = 14.dp)
             )
-        } else {
-            Text("You're all caught up", color = TextMuted, fontSize = 13.sp)
+        } else when (list) {
+            ChapterListState.LOADING -> Text("Looking for the next chapter…", color = TextMuted, fontSize = 13.sp)
+            ChapterListState.LOADED -> Text("You're all caught up", color = TextMuted, fontSize = 13.sp)
+            ChapterListState.FAILED -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Couldn't check for the next chapter", color = TextMuted, fontSize = 13.sp)
+                Text(
+                    text = "Try again",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(PurpleAccent)
+                        .clickable(onClick = onRetry)
+                        .padding(horizontal = 24.dp, vertical = 14.dp)
+                )
+            }
         }
     }
 }

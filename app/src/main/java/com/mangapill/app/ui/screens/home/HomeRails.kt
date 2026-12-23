@@ -1,5 +1,10 @@
 package com.mangapill.app.ui.screens.home
 
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -79,23 +84,34 @@ fun HeroCarousel(
     onRead: (Manga) -> Unit,
     onInfo: (Manga) -> Unit,
     onToggleSave: (Manga) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Off with Reduce motion: the billboard then only moves when swiped. */
+    autoAdvance: Boolean = true,
+    /** The title whose chapter is being looked up after "Read" was tapped. */
+    openingKey: String? = null
 ) {
     val pagerState = rememberPagerState { items.size }
-    LaunchedEffect(pagerState, items.size) {
-        while (items.size > 1) {
+    LaunchedEffect(pagerState, items.size, autoAdvance) {
+        while (autoAdvance && items.size > 1) {
             delay(6_000)
             if (!pagerState.isScrollInProgress) {
                 pagerState.animateScrollToPage((pagerState.currentPage + 1) % items.size, animationSpec = spring(stiffness = Spring.StiffnessVeryLow))
             }
         }
     }
-    Column(modifier) {
+    BoxWithConstraints(modifier) {
+    // Short enough to leave the buttons above the bottom bar (small phones, landscape), and a
+    // centred, readable width on tablets.
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val height = (screenHeight - 190.dp).coerceIn(280.dp, 440.dp)
+    val side = ((maxWidth - 640.dp) / 2).coerceAtLeast(16.dp)
+    val compact = maxWidth.value / LocalDensity.current.fontScale < 330f
+    Column {
         HorizontalPager(
             state = pagerState,
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = PaddingValues(horizontal = side),
             pageSpacing = 12.dp,
-            modifier = Modifier.fillMaxWidth().height(440.dp)
+            modifier = Modifier.fillMaxWidth().height(height)
         ) { page ->
             val m = items[page]
             HeroSlide(
@@ -105,6 +121,9 @@ fun HeroCarousel(
                 onRead = { onRead(m) },
                 onInfo = { onInfo(m) },
                 onToggleSave = { onToggleSave(m) },
+                opening = openingKey == m.key,
+                compact = compact,
+                short = height < 400.dp,
                 modifier = Modifier.graphicsLayer {
                     val offset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1f)
                     val scale = 1f - 0.06f * offset
@@ -124,6 +143,7 @@ fun HeroCarousel(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -134,6 +154,9 @@ private fun HeroSlide(
     onRead: () -> Unit,
     onInfo: () -> Unit,
     onToggleSave: () -> Unit,
+    opening: Boolean,
+    compact: Boolean,
+    short: Boolean,
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(24.dp)
@@ -158,7 +181,7 @@ private fun HeroSlide(
             if (manga.genres.isNotEmpty()) {
                 Text(manga.genres.take(3).joinToString(" · "), color = OnImage.copy(alpha = 0.85f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
-            if (manga.synopsis.isNotBlank()) {
+            if (manga.synopsis.isNotBlank() && !short) {
                 Text(manga.synopsis, color = OnImage.copy(alpha = 0.75f), fontSize = 12.5.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.height(4.dp))
@@ -166,18 +189,22 @@ private fun HeroSlide(
                 PrimaryButton(onClick = onRead, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Read", fontWeight = FontWeight.Bold)
+                    Text(if (opening) "Opening…" else "Read", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
                 Row(
                     Modifier
                         .liquidGlass(RoundedCornerShape(16.dp), 0.1f, base = Color(0x66000000), overImage = true)
                         .clickable(onClick = onInfo)
-                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = if (compact) 15.dp else 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Outlined.Info, contentDescription = null, tint = OnImage, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Info", color = OnImage, fontWeight = FontWeight.Bold)
+                    // Icon only where the word would squeeze "Read".
+                    Icon(Icons.Outlined.Info, contentDescription = if (compact) "Info" else null, tint = OnImage, modifier = Modifier.size(18.dp))
+                    if (!compact) {
+                        Spacer(Modifier.width(6.dp))
+                        Text("Info", color = OnImage, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
                 }
                 Box(
                     Modifier
@@ -234,7 +261,7 @@ fun RailHeader(title: String, subtitle: String? = null, onSeeAll: (() -> Unit)? 
         }
         if (onSeeAll != null) {
             Row(
-                Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onSeeAll).padding(horizontal = 8.dp, vertical = 4.dp),
+                Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onSeeAll).minimumInteractiveComponentSize().padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("See all", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -281,7 +308,7 @@ fun TopTenRail(title: String, subtitle: String?, items: List<Manga>?, onOpen: (M
                 items(4) { PosterSkeleton(Modifier.padding(start = 40.dp).width(112.dp)) }
             } else {
                 itemsIndexed(items.take(10), key = { _, m -> "top:" + m.key }) { i, m ->
-                    Box(Modifier.width(158.dp).height(172.dp).combinedClickable(onClick = { onOpen(m) }, onLongClick = { onPeek(m) })) {
+                    Box(Modifier.width(158.dp).height(172.dp).combinedClickable(onClick = { onOpen(m) }, onLongClickLabel = "Quick look", onLongClick = { onPeek(m) })) {
                         Box(
                             Modifier.align(Alignment.CenterEnd).width(112.dp).height(168.dp)
                                 .clip(RoundedCornerShape(14.dp)).border(1.dp, IridescentBorder, RoundedCornerShape(14.dp))

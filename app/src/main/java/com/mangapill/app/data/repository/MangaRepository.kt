@@ -1,12 +1,16 @@
 package com.mangapill.app.data.repository
 
+import androidx.room.withTransaction
 import com.mangapill.app.data.download.ChapterDownloads
 import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.local.BookmarkEntity
+import com.mangapill.app.data.local.ChapterProgressEntity
 import com.mangapill.app.data.local.MangaEntity
+import com.mangapill.app.data.local.ReadMarkEntity
 import com.mangapill.app.data.local.ReadingHistoryEntity
 import com.mangapill.app.data.model.BookmarkStatus
 import com.mangapill.app.data.model.Chapter
+import com.mangapill.app.data.model.ChapterProgress
 import com.mangapill.app.data.model.Genres
 import com.mangapill.app.data.model.Manga
 import com.mangapill.app.data.model.MangaStatus
@@ -24,15 +28,18 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -258,7 +265,10 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
      */
     suspend fun newChapters(limit: Int = 12): List<Pair<Manga, Int>> = newChaptersLock.withLock {
         val rows = db.historyDao().getHistoryRows().first()
-        val readUpTo = rows.associate { it.manga.id to it.chapterNumber }
+        // The furthest chapter opened, not the place to resume: rereading an old chapter must not
+        // hide the new ones.
+        val furthest = db.historyDao().getFurthestChapters().associate { it.mangaId to it.chapterNumber }
+        val readUpTo = rows.associate { it.manga.id to maxOf(it.chapterNumber, furthest[it.manga.id] ?: 0f) }
         val library = db.bookmarkDao().getBookmarkedMangas().first().map { it.toManga() }
         val followed = dedupeSeries((rows.map { it.manga.toManga() } + library).distinctBy { it.key }, { it }, { 0L }).filter { it.key in readUpTo }.take(limit)
         val marks = prefs.chapterMarks().toMutableMap()
@@ -338,6 +348,26 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
             if (list.isNotEmpty()) return@cached list
             mirrorChapterList(sourceId, mangaId) ?: own.getOrThrow()
         }
+
+    /** The title as saved on this device, without asking its source; null when it was never seen. */
+    suspend fun savedManga(sourceId: String, mangaId: String): Manga? =
+        db.mangaDao().getMangaById(key(sourceId, mangaId))?.toManga()
+
+    /**
+     * The chapter list fetched earlier in this session, however old: shown at once when a screen is
+     * opened again, while [getChapterList] checks for a newer one.
+     */
+    fun recentChapterList(sourceId: String, mangaId: String): List<Chapter> {
+        @Suppress("UNCHECKED_CAST")
+        return uniqueChapters(cache["chapters:$sourceId:$mangaId"]?.value as? List<Chapter> ?: emptyList())
+    }
+
+    /**
+     * The chapter a "Read" button opens: the one being read, the next one when that is finished, or
+     * the first. Null when the title has no chapters; throws when the list cannot be loaded.
+     */
+    suspend fun chapterToRead(sourceId: String, mangaId: String): Chapter? =
+        resumeTarget(getChapterList(sourceId, mangaId), seriesProgress(sourceId, mangaId).first())?.chapter
 
     /** The chapters a source itself lists (no fallback), for looking a title up elsewhere. */
     private suspend fun ownChapterList(sourceId: String, mangaId: String): List<Chapter> =
@@ -505,6 +535,25 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
     suspend fun getReadingHistoryOnce(sourceId: String, mangaId: String): ReadingHistory? =
         db.historyDao().getHistoryOnce(key(sourceId, mangaId))?.toModel(mangaId)
 
+    /** Everything known about what was read of a series: the place to resume and each chapter's progress. */
+    fun seriesProgress(sourceId: String, mangaId: String): Flow<SeriesProgress> {
+        val k = key(sourceId, mangaId)
+        val dao = db.historyDao()
+        return combine(dao.getHistoryForManga(k), dao.getChapterProgress(k), dao.getReadMark(k)) { place, chapters, mark ->
+            SeriesProgress(place?.toModel(mangaId), chapters.map { it.toModel() }, mark?.readBelow)
+        }
+    }
+
+    /** The page (1-based) a chapter opens on. */
+    suspend fun startPageOf(sourceId: String, mangaId: String, chapterId: String): Int {
+        val k = key(sourceId, mangaId)
+        val place = db.historyDao().getHistoryOnce(k)
+        if (place?.chapterId == chapterId) return place.lastReadPage
+        val saved = db.historyDao().getChapterProgressOnce(k, chapterId) ?: return 1
+        // An older chapter that was read to its end is being read again: from the start.
+        return if (saved.scrollPercentage >= FINISHED_PERCENT) 1 else saved.lastReadPage
+    }
+
     /**
      * Runs a write to the database. These are started from the screens (a page turn, a tap on Save)
      * with nothing to catch a failure, so a full disk or a locked database would close the app;
@@ -525,18 +574,40 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         }
     }
 
-    suspend fun saveReadingHistory(sourceId: String, history: ReadingHistory) = quietly {
-        db.historyDao().upsertHistory(
-            ReadingHistoryEntity(
-                mangaId = key(sourceId, history.mangaId),
-                chapterId = history.chapterId,
-                chapterNumber = history.chapterNumber,
-                lastReadPage = history.lastReadPage,
-                scrollPercentage = history.scrollPercentage,
-                lastReadAt = history.lastReadAt
-            )
-        )
-        onHistoryChanged?.invoke()
+    /**
+     * Saves how far a chapter was read, and moves the series' place to it. Opening an earlier
+     * chapter leaves the place where it was until that chapter is read to its end: a look back at
+     * chapter 1 must not lose chapter 100. Not cancellable, so the last page turned before the
+     * reader closes is saved too.
+     */
+    suspend fun saveReadingHistory(sourceId: String, history: ReadingHistory) = withContext(NonCancellable) {
+        quietly {
+            val k = key(sourceId, history.mangaId)
+            val dao = db.historyDao()
+            db.withTransaction {
+                val place = dao.getHistoryOnce(k)
+                // Read before progress was kept per chapter, or on another device: what came before
+                // that place counts as read, as it always did.
+                if (place != null && dao.countChapterProgress(k) == 0) {
+                    dao.upsertReadMark(ReadMarkEntity(k, place.chapterNumber))
+                    dao.upsertChapterProgress(place.toChapterProgress())
+                }
+                val atEnd = history.scrollPercentage >= FINISHED_PERCENT
+                val before = dao.getChapterProgressOnce(k, history.chapterId)
+                val row = ReadingHistoryEntity(
+                    mangaId = k,
+                    chapterId = history.chapterId,
+                    chapterNumber = history.chapterNumber,
+                    lastReadPage = history.lastReadPage,
+                    scrollPercentage = history.scrollPercentage,
+                    lastReadAt = history.lastReadAt
+                )
+                dao.upsertChapterProgress(row.toChapterProgress().copy(finished = atEnd || before?.finished == true))
+                val moves = place == null || atEnd || place.chapterId == history.chapterId || history.chapterNumber >= place.chapterNumber
+                dao.upsertHistory(if (moves) row else place!!.copy(lastReadAt = history.lastReadAt))
+            }
+            onHistoryChanged?.invoke()
+        }
     }
 
     /** Called after reading progress is saved (the home-screen widget refreshes, throttled). */
@@ -592,6 +663,19 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         scrollPercentage = scrollPercentage,
         lastReadAt = lastReadAt
     )
+
+    private fun ReadingHistoryEntity.toChapterProgress() = ChapterProgressEntity(
+        mangaId = mangaId,
+        chapterId = chapterId,
+        chapterNumber = chapterNumber,
+        lastReadPage = lastReadPage,
+        scrollPercentage = scrollPercentage,
+        finished = scrollPercentage >= FINISHED_PERCENT,
+        lastReadAt = lastReadAt
+    )
+
+    private fun ChapterProgressEntity.toModel() =
+        ChapterProgress(chapterId, chapterNumber, lastReadPage, scrollPercentage, finished, lastReadAt)
 
     private fun Manga.toEntity() = MangaEntity(
         id = key,

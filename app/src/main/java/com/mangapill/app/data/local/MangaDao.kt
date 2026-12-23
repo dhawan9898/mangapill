@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -52,11 +53,61 @@ interface HistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHistories(history: List<ReadingHistoryEntity>)
 
+    /** Forgets all reading progress, per chapter included. */
+    @Transaction
+    suspend fun clearHistory() {
+        clearPlaces()
+        clearChapterProgress()
+        clearReadMarks()
+    }
+
+    /** Forgets one series' reading progress, per chapter included. */
+    @Transaction
+    suspend fun deleteHistory(mangaId: String) {
+        deletePlace(mangaId)
+        deleteChapterProgress(mangaId)
+        deleteReadMark(mangaId)
+    }
+
     @Query("DELETE FROM reading_history")
-    suspend fun clearHistory()
+    suspend fun clearPlaces()
+
+    @Query("DELETE FROM chapter_progress")
+    suspend fun clearChapterProgress()
+
+    @Query("DELETE FROM read_marks")
+    suspend fun clearReadMarks()
 
     @Query("DELETE FROM reading_history WHERE mangaId = :mangaId")
-    suspend fun deleteHistory(mangaId: String)
+    suspend fun deletePlace(mangaId: String)
+
+    @Query("DELETE FROM chapter_progress WHERE mangaId = :mangaId")
+    suspend fun deleteChapterProgress(mangaId: String)
+
+    @Query("DELETE FROM read_marks WHERE mangaId = :mangaId")
+    suspend fun deleteReadMark(mangaId: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChapterProgress(progress: ChapterProgressEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReadMark(mark: ReadMarkEntity)
+
+    @Query("SELECT * FROM chapter_progress WHERE mangaId = :mangaId")
+    fun getChapterProgress(mangaId: String): Flow<List<ChapterProgressEntity>>
+
+    @Query("SELECT * FROM chapter_progress WHERE mangaId = :mangaId AND chapterId = :chapterId")
+    suspend fun getChapterProgressOnce(mangaId: String, chapterId: String): ChapterProgressEntity?
+
+    @Query("SELECT COUNT(*) FROM chapter_progress WHERE mangaId = :mangaId")
+    suspend fun countChapterProgress(mangaId: String): Int
+
+    @Query("SELECT * FROM read_marks WHERE mangaId = :mangaId")
+    fun getReadMark(mangaId: String): Flow<ReadMarkEntity?>
+
+    /** The furthest chapter opened in each series. */
+    @Query("SELECT mangaId, MAX(chapterNumber) AS chapterNumber FROM chapter_progress GROUP BY mangaId")
+    suspend fun getFurthestChapters(): List<FurthestChapter>
 }
 
 @Dao

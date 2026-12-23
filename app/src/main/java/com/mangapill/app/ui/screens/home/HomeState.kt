@@ -100,6 +100,9 @@ class HomeState(
         runSearch(debounce = true)
     }
 
+    /** Runs the current search again after it failed. */
+    fun retrySearch() = runSearch(debounce = false)
+
     fun submit() {
         submitted = true
         if (query.isNotBlank()) repository.prefs.addRecentSearch(query)
@@ -218,10 +221,11 @@ class HomeState(
         }
         val f = filters
         val src = source
+        // Pending from the first keystroke, so "No matches" cannot flash before the search starts.
+        searchPending = true
+        searchError = null
         searchJob = scope.launch {
             if (debounce) delay(300)
-            searchPending = true
-            searchError = null
             var first = true
             collectSafely(repository.searchStream(f, src)) { r ->
                 // Keep the previous results on screen until the new query has something to show.

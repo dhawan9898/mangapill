@@ -1,5 +1,7 @@
 package com.mangapill.app.ui.components.glass
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.border
 import com.mangapill.app.ui.theme.SelectBorder
 import com.mangapill.app.ui.theme.SelectFill
@@ -76,6 +78,8 @@ fun GlassChip(
                 else Modifier.liquidGlass(shape, 0.05f, base = Color(0x4D000000))
             )
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
+            // Screen readers say which filter or genre chip is on, not just its label.
+            .semantics { if (selected) this.selected = true }
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)

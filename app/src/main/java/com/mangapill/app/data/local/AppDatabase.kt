@@ -11,9 +11,11 @@ import androidx.room.TypeConverters
         MangaEntity::class,
         ChapterEntity::class,
         ReadingHistoryEntity::class,
-        BookmarkEntity::class
+        BookmarkEntity::class,
+        ChapterProgressEntity::class,
+        ReadMarkEntity::class
     ],
-    version = 1,
+    version = 2,
     // Schemas are written to app/schemas (committed): a table change must come with a Migration
     // written against them, or everyone's library and history is wiped by the fallback below.
     exportSchema = true
@@ -31,7 +33,7 @@ abstract class AppDatabase : RoomDatabase() {
          * version the app cannot open its database after the update; MigrationCoverageTest fails
          * the build before that can ship.
          */
-        val MIGRATIONS: Array<androidx.room.migration.Migration> = arrayOf()
+        val MIGRATIONS: Array<androidx.room.migration.Migration> = arrayOf(MIGRATION_1_2)
 
         @Volatile
         private var INSTANCE: AppDatabase? = null

@@ -1,5 +1,10 @@
 package com.mangapill.app.ui.screens.home
 
+import com.mangapill.app.ui.theme.TextSecondary
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +41,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -55,7 +61,9 @@ import com.mangapill.app.ui.components.glass.liquidGlass
 import com.mangapill.app.ui.components.manga.IntroCardSheet
 import com.mangapill.app.ui.navigation.bottomContentPadding
 import com.mangapill.app.ui.theme.TextPrimary
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Home, laid out like AniStream's and CineStream's: the wordmark with Categories and Search, a
@@ -88,6 +96,30 @@ fun HomeScreen(
     var peek by remember { mutableStateOf<Manga?>(null) }
     var showCategories by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val reduceMotion by repository.prefs.reduceMotion.collectAsState()
+    val peekTipSeen by repository.prefs.peekTipSeen.collectAsState()
+    var openingKey by remember { mutableStateOf<String?>(null) }
+    // Using the quick look once is as good as reading the tip about it.
+    LaunchedEffect(peek != null) { if (peek != null) repository.prefs.markPeekTipSeen() }
+
+    // The billboard's "Read" goes straight into the chapter to read next; the series page is the
+    // fallback when the chapter list cannot be loaded.
+    val readNow: (Manga) -> Unit = { m ->
+        if (openingKey == null) {
+            openingKey = m.key
+            scope.launch {
+                try {
+                    val chapter = runCatching { repository.chapterToRead(m.sourceId, m.id) }.getOrNull()
+                    // Navigation must happen on the main thread, whichever thread the lookup ended on.
+                    withContext(Dispatchers.Main.immediate) {
+                        if (chapter != null) onReadChapter(m, chapter) else onMangaSelect(m)
+                    }
+                } finally {
+                    openingKey = null
+                }
+            }
+        }
+    }
 
     // "See all" and Categories both end on the Search tab with the matching filter applied.
     val openFiltered: (HomeRail.SeeAll) -> Unit = { f ->
@@ -115,7 +147,8 @@ fun HomeScreen(
         if (state.refreshing) pull.startRefresh() else pull.endRefresh()
     }
 
-    Box(Modifier.fillMaxSize().nestedScroll(pull.nestedScrollConnection)) {
+    // Clipped: the idle refresh bubble waits above the top edge, which offline is the notice's strip.
+    Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(pull.nestedScrollConnection)) {
     LazyColumn(
         state = state.homeList,
         contentPadding = PaddingValues(bottom = bottomContentPadding()),
@@ -128,17 +161,22 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Wordmark(Modifier.weight(1f))
+                // Narrow phones with large text: smaller wordmark, and Categories as an icon.
+                val compact = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 330f
+                Wordmark(Modifier.weight(1f), fontSize = if (compact) 19.sp else 26.sp)
                 Row(
                     Modifier
                         .liquidGlass(RoundedCornerShape(50), 0.06f, base = Color(0x66000000))
                         .clickable { showCategories = true }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .heightIn(min = 44.dp)
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Outlined.Tune, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Categories", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Outlined.Tune, contentDescription = if (compact) "Categories" else null, tint = TextPrimary, modifier = Modifier.size(15.dp))
+                    if (!compact) {
+                        Spacer(Modifier.width(5.dp))
+                        Text("Categories", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
                 }
                 val cloud = (LocalContext.current.applicationContext as MangapillApp).cloud
@@ -151,7 +189,9 @@ fun HomeScreen(
                 is RailState.Ready -> HeroCarousel(
                     items = hero.items.take(6),
                     isSaved = { it.key in savedKeys },
-                    onRead = onMangaSelect,
+                    onRead = readNow,
+                    autoAdvance = !reduceMotion,
+                    openingKey = openingKey,
                     onInfo = { peek = it },
                     onToggleSave = { m -> scope.launch { repository.toggleBookmark(m) } }
                 )
@@ -183,6 +223,21 @@ fun HomeScreen(
                     "Out since you caught up",
                     badgeOf = { m -> counts[m.key]?.let { if (it == 1) "1 new" else "$it new" } }
                 )
+            }
+        }
+
+        if (!peekTipSeen) {
+            item(key = "peektip") {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Tip: press and hold a cover for a quick look.", color = TextSecondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text(
+                        "Got it",
+                        color = PurpleAccent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { repository.prefs.markPeekTipSeen() }.minimumInteractiveComponentSize().padding(horizontal = 8.dp)
+                    )
+                }
             }
         }
 

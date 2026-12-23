@@ -55,10 +55,9 @@ fun rememberOnline(): Boolean {
     return online
 }
 
-/** A slim notice while offline: downloaded chapters still open (same notice as the web apps). */
+/** A slim notice shown by the caller while offline: downloaded chapters still open (same notice as the web apps). */
 @Composable
 fun OfflineBanner(modifier: Modifier = Modifier) {
-    if (rememberOnline()) return
     Row(
         modifier
             .statusBarsPadding()

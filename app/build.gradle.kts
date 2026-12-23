@@ -69,7 +69,7 @@ android {
     testOptions {
         // android.* calls that are not mocked return defaults instead of throwing.
         unitTests.isReturnDefaultValues = true
-        // Robolectric tests (src/testDebug) need the merged resources.
+        // Database and screen tests run on Robolectric.
         unitTests.isIncludeAndroidResources = true
     }
     lint {
@@ -149,4 +149,5 @@ dependencies {
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }
