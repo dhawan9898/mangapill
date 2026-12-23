@@ -367,7 +367,7 @@ fun SettingsScreen(repository: MangaRepository) {
                                 updateInfo = info
                                 if (info == null) updateStatus = "Mangapill is up to date."
                             } catch (e: Exception) {
-                                updateStatus = "Could not check for updates: ${e.message ?: "network error"}"
+                                updateStatus = "Could not check for updates: ${com.mangapill.app.data.ErrorText.describeUpdate(e)}"
                                 com.mangapill.app.data.ErrorReporter.report("update", "Update check failed: ${e.message}", e)
                             } finally {
                                 updateChecking = false
@@ -413,7 +413,7 @@ fun SettingsScreen(repository: MangaRepository) {
                                             updateProgress = pct
                                         }
                                         if (res.isFailure) {
-                                            updateStatus = "Update failed: ${res.exceptionOrNull()?.message ?: "error"}"
+                                            updateStatus = "Update failed: ${com.mangapill.app.data.ErrorText.describeUpdate(res.exceptionOrNull())}"
                                             com.mangapill.app.data.ErrorReporter.report("update", "Update failed: ${res.exceptionOrNull()?.message}", res.exceptionOrNull())
                                         } else {
                                             updateStatus = "Update downloaded. Opening the installer…"

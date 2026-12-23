@@ -97,19 +97,35 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
 
     private suspend fun <T : Any> cached(key: String, ttlMs: Long, force: Boolean = false, loader: suspend () -> T): T {
         if (!force) cacheGet<T>(key, ttlMs)?.let { return it }
-        return loader().also { cachePut(key, it) }
+        // "Nothing" is never remembered: an empty list is usually a source that is having a bad moment.
+        return loader().also { if ((it as? Collection<*>)?.isEmpty() != true) cachePut(key, it) }
     }
 
     private fun scraper(sourceId: String): BaseScraper =
         SourceRegistry[sourceId] ?: throw IOException("Unknown source: $sourceId")
 
+    /**
+     * True for a source switched off remotely (sources-config.json). Everything that picks a source by
+     * itself (lists, search, Home, chapter fallbacks) asks here. A title the reader saved from such a
+     * source still opens, with other sources tried first for its chapters.
+     */
+    private fun switchedOff(sourceId: String): Boolean = sourceId in prefs.remoteDisabledSources.value
+
     private fun enabledScrapers(): List<BaseScraper> {
         val enabled = prefs.enabledSources.value
-        // Sources switched off remotely (sources-config.json) sit out, unless that leaves none.
-        val remoteOff = prefs.remoteDisabledSources.value
         val chosen = SourceRegistry.all.filter { it.sourceId in enabled }
-        return chosen.filter { it.sourceId !in remoteOff }.ifEmpty { chosen }
+        // Switched-off sources sit out, unless that leaves none.
+        return chosen.filterNot { switchedOff(it.sourceId) }.ifEmpty { chosen }
     }
+
+    /** Whether the phone has a connection; without one a failure says nothing about the source. */
+    @Volatile
+    var isOnline: () -> Boolean = { true }
+
+    private fun unreachable(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.take(6).any {
+            it is java.net.UnknownHostException || it is java.net.ConnectException || it is java.net.NoRouteToHostException
+        }
 
     private val _sourceHealth = kotlinx.coroutines.flow.MutableStateFlow<Map<String, SourceHealth>>(emptyMap())
     /** How each source answered this session (Settings → Source status). */
@@ -158,6 +174,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         val answered = LinkedHashMap<String, List<Manga>>()
         val failures = ArrayList<String>()
         var pending = healthy.size
+        var unreached = 0
         send(SourceResults(emptyList(), pending, emptyList()))
 
         for (source in healthy) {
@@ -173,7 +190,8 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
                     Result.failure(e)
                 }
 
-                recordSource(source.sourceId, outcome.isSuccess, System.currentTimeMillis() - startedAt)
+                val offline = outcome.isFailure && !isOnline()
+                if (!offline) recordSource(source.sourceId, outcome.isSuccess, System.currentTimeMillis() - startedAt)
                 lock.withLock {
                     pending--
                     outcome.onSuccess {
@@ -186,14 +204,18 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
                         if (it !is ScraperException) {
                             com.mangapill.app.data.ErrorReporter.report("source", "${source.sourceName}: ${it.message ?: it.javaClass.simpleName}", it, mapOf("source" to source.sourceId))
                         }
-                        if (!singleSource) cooldown[source.sourceId] = System.currentTimeMillis() + COOLDOWN_MS
+                        if (unreachable(it)) unreached++
+                        if (!singleSource && !offline) cooldown[source.sourceId] = System.currentTimeMillis() + COOLDOWN_MS
                     }
+                    // Not one source could be reached: that is the connection. Skipping them all would
+                    // leave the app empty for minutes after it comes back.
+                    if (unreached == healthy.size) healthy.forEach { cooldown.remove(it.sourceId) }
                     val merged = interleave(healthy.mapNotNull { answered[it.sourceId] })
                     send(SourceResults(merged, pending, failures.toList()))
                     if (pending == 0 && answered.isNotEmpty()) {
                         // A partial answer (a source failed or timed out) is shown but not cached, so the
                         // next identical search asks again instead of repeating the gap for minutes.
-                        if (failures.isEmpty()) cachePut(cacheKey, merged)
+                        if (failures.isEmpty() && merged.isNotEmpty()) cachePut(cacheKey, merged)
                         persist(merged)
                     }
                 }
@@ -277,6 +299,8 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
             val chapters = runCatching { getChapterList(m.sourceId, m.id) }.getOrNull() ?: continue
             val latest = chapters.maxOfOrNull { it.chapterNumber } ?: continue
             val (count, mark) = Taste.newChapters(readUpTo[m.key] ?: 0f, latest, marks[m.key])
+            // Moved to the end: when the list is full, the series checked longest ago makes room.
+            marks.remove(m.key)
             marks[m.key] = mark
             if (count > 0) found += m to count
         }
@@ -382,22 +406,28 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
 
     // --- Home rails (MangaDex) ---------------------------------------------------------------------
 
-    /** One home-screen rail, straight from the MangaDex API (cached for 20 minutes). Falls back to cached titles if offline. */
+    /**
+     * One home-screen rail, straight from the MangaDex API (cached for 20 minutes). Offline it shows
+     * what the same rail showed last; a rail that never loaded fails rather than show other titles.
+     */
     suspend fun homeRail(rail: HomeRail, force: Boolean = false): List<Manga> =
         try {
             cached("home:${rail.name}", 20 * 60_000L, force) {
-                val dex = SourceRegistry["mangadex"] as? MangaDexScraper ?: throw ScraperException("MangaDex is not available")
-                interleaveSources(listOf(dex.list(rail.query(), rail.limit))).also { persist(it) }
+                val dex = (SourceRegistry["mangadex"] as? MangaDexScraper)?.takeIf { !switchedOff(it.sourceId) } ?: throw ScraperException("MangaDex is not available")
+                interleaveSources(listOf(dex.list(rail.query(), rail.limit))).also {
+                    persist(it)
+                    if (it.isNotEmpty()) prefs.saveRail(rail.name, encodeRail(it))
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val fallback = dedupeSeries(db.mangaDao().getRecentManga(rail.limit * 3).map { it.toManga() }, { it }, { 0L }).take(rail.limit)
-            if (fallback.isNotEmpty()) fallback else throw e
+            decodeRail(prefs.savedRail(rail.name)).ifEmpty { throw e }
         }
 
-    suspend fun getChapterPages(sourceId: String, chapterId: String): List<PageImage> =
-        cached("pages:$sourceId:$chapterId", 30 * 60_000L) {
+    /** [force]: ask for new page addresses even when the last ones are remembered (they expire). */
+    suspend fun getChapterPages(sourceId: String, chapterId: String, force: Boolean = false): List<PageImage> =
+        cached("pages:$sourceId:$chapterId", SourceRegistry[sourceId]?.pageUrlTtlMs ?: 0L, force) {
             val pages = scraper(sourceId).getChapterPages(chapterId)
             if (pages.isEmpty()) throw ScraperException("This chapter has no pages")
             // The page number is the reader's list key: a repeated one would close the app.
@@ -417,35 +447,48 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
     /**
      * The pages of a chapter, from the title's own source when it serves them, otherwise from another
      * source that has the same title and chapter number. Catalogue-only sources (Comick) always go
-     * to another source; a source that fails or has no pages for the chapter does too.
+     * to another source; a source that fails or has no pages for the chapter does too. [force] asks
+     * for new page addresses (a page that failed to load may have an expired one).
      */
-    suspend fun loadChapter(sourceId: String, mangaId: String, chapterId: String, chapterNumber: Float): ChapterPages {
+    suspend fun loadChapter(sourceId: String, mangaId: String, chapterId: String, chapterNumber: Float, force: Boolean = false): ChapterPages {
         // A downloaded chapter is read from the device, with or without a connection.
         downloads?.localPages(sourceId, mangaId, chapterId)?.let { return ChapterPages(it) }
-        // A chapter from a borrowed chapter list (see getChapterList): open it where it came from.
+        val failure: Exception
         if (chapterId.startsWith(MIRROR_PREFIX)) {
+            // A chapter from a borrowed chapter list (see getChapterList): open it where it came from,
+            // or on a third source when that one does not serve it.
             val rest = chapterId.removePrefix(MIRROR_PREFIX)
             val src = rest.substringBefore('|')
-            val realId = rest.substringAfter('|')
-            return ChapterPages(getChapterPages(src, realId), servedBy = SourceRegistry.name(src))
-        }
-        val own = SourceRegistry[sourceId]
-        var ownError: Exception? = null
-        if (own == null || own.hostsPages) {
-            try {
-                return ChapterPages(getChapterPages(sourceId, chapterId))
+            val error = if (switchedOff(src)) ScraperException("${SourceRegistry.name(src)} is switched off for now") else try {
+                return ChapterPages(getChapterPages(src, rest.substringAfter('|'), force), servedBy = SourceRegistry.name(src))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                ownError = e
+                e
             }
-        }
-        mirrorPages(sourceId, mangaId, chapterNumber)?.let { return it }
-        val failure = when {
-            own != null && !own.hostsPages -> ScraperException(
-                "Chapter ${formatNumber(chapterNumber)} of this title can't be read here yet."
-            )
-            else -> ownError ?: ScraperException("This chapter has no pages")
+            mirrorPages(sourceId, mangaId, chapterNumber, force, failed = src)?.let { return it }
+            failure = error
+        } else {
+            val own = SourceRegistry[sourceId]
+            val mirrorFirst = switchedOff(sourceId)
+            if (mirrorFirst) mirrorPages(sourceId, mangaId, chapterNumber, force)?.let { return it }
+            var ownError: Exception? = null
+            if (own == null || own.hostsPages) {
+                try {
+                    return ChapterPages(getChapterPages(sourceId, chapterId, force))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ownError = e
+                }
+            }
+            if (!mirrorFirst) mirrorPages(sourceId, mangaId, chapterNumber, force)?.let { return it }
+            failure = when {
+                own != null && !own.hostsPages -> ScraperException(
+                    "Chapter ${formatNumber(chapterNumber)} of this title can't be read here yet."
+                )
+                else -> ownError ?: ScraperException("This chapter has no pages")
+            }
         }
         com.mangapill.app.data.ErrorReporter.report(
             "source", "Chapter could not be opened: ${failure.message}", failure,
@@ -454,14 +497,17 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         throw failure
     }
 
-    private suspend fun mirrorPages(sourceId: String, mangaId: String, number: Float): ChapterPages? {
-        val titleKey = "$sourceId:$mangaId"
+    /** [failed]: a source already tried for this chapter. */
+    private suspend fun mirrorPages(sourceId: String, mangaId: String, number: Float, force: Boolean, failed: String? = null): ChapterPages? {
         // The source that worked for the previous chapter usually has this one too.
-        mirrors[titleKey]?.let { (src, id) -> pagesOn(src, id, number)?.let { return it } }
+        knownMirror(sourceId, mangaId, failed)?.let { (src, id) -> pagesOn(src, id, number, force)?.let { return it } }
 
-        val (src, id) = findMirror(sourceId, mangaId) { s, m -> pagesOn(s, m, number) != null } ?: return null
+        val (src, id) = findMirror(sourceId, mangaId, failed) { s, m -> pagesOn(s, m, number, force) != null } ?: return null
         return pagesOn(src, id, number)
     }
+
+    private fun knownMirror(sourceId: String, mangaId: String, failed: String?): Pair<String, String>? =
+        mirrors["$sourceId:$mangaId"]?.takeIf { it.first != failed && !switchedOff(it.first) }
 
     /**
      * The same title on another source that passes [accept] (has the chapter, has chapters...):
@@ -471,10 +517,11 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
     private suspend fun findMirror(
         sourceId: String,
         mangaId: String,
+        failed: String? = null,
         accept: suspend (sourceId: String, mangaId: String) -> Boolean
     ): Pair<String, String>? {
         val titleKey = "$sourceId:$mangaId"
-        mirrors[titleKey]?.let { known -> if (runCatching { accept(known.first, known.second) }.getOrDefault(false)) return known }
+        knownMirror(sourceId, mangaId, failed)?.let { known -> if (runCatching { accept(known.first, known.second) }.getOrDefault(false)) return known }
 
         val seed = runCatching { getMangaDetails(sourceId, mangaId) }.getOrNull() ?: return null
         val keys = ChapterMirror.titleKeys(seed)
@@ -482,7 +529,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         if (keys.isEmpty() || queries.isEmpty()) return null
 
         val matches = coroutineScope {
-            mirrorCandidates(exclude = sourceId).map { source ->
+            mirrorCandidates(exclude = sourceId).filter { it.sourceId != failed }.map { source ->
                 async {
                     withTimeoutOrNull(MIRROR_SEARCH_TIMEOUT_MS) {
                         for (q in queries) {
@@ -503,9 +550,9 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         return null
     }
 
-    private suspend fun pagesOn(sourceId: String, mangaId: String, number: Float): ChapterPages? = try {
+    private suspend fun pagesOn(sourceId: String, mangaId: String, number: Float, force: Boolean = false): ChapterPages? = try {
         val chapter = ChapterMirror.sameChapter(ownChapterList(sourceId, mangaId), number)
-        chapter?.let { ChapterPages(getChapterPages(sourceId, it.id), servedBy = SourceRegistry.name(sourceId)) }
+        chapter?.let { ChapterPages(getChapterPages(sourceId, it.id, force), servedBy = SourceRegistry.name(sourceId)) }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -517,14 +564,54 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         val enabled = enabledScrapers()
         val stable = SourceRegistry.builtIn.filter { !it.isExperimental }
         return (enabled + stable).distinctBy { it.sourceId }
-            .filter { it.sourceId != exclude && it.hostsPages }
+            .filter { it.sourceId != exclude && it.hostsPages && !switchedOff(it.sourceId) }
             .filter { (cooldown[it.sourceId] ?: 0L) < System.currentTimeMillis() }
     }
 
     private fun formatNumber(n: Float): String = if (n % 1f == 0f) n.toInt().toString() else n.toString()
 
     private suspend fun persist(mangas: List<Manga>) {
-        runCatching { db.mangaDao().insertMangas(mangas.map { it.toEntity() }) }
+        runCatching { store(mangas) }
+    }
+
+    /**
+     * Saves titles for offline use. A list entry often carries only a name and a cover: what is
+     * already known about the title (synopsis, genres, rating...) is kept where the new copy has nothing.
+     */
+    private suspend fun store(mangas: List<Manga>) = db.withTransaction {
+        val known = mangas.map { it.key }.distinct().chunked(500).flatMap { db.mangaDao().getMangasByIds(it) }.associateBy { it.id }
+        db.mangaDao().insertMangas(mangas.map { it.toEntity().completedBy(known[it.key]) })
+    }
+
+    private fun MangaEntity.completedBy(known: MangaEntity?): MangaEntity {
+        if (known == null) return this
+        // A bare list entry has no status of its own, only the default one.
+        val bare = synopsis.isBlank() && genresCsv.isBlank()
+        return copy(
+            title = title.ifBlank { known.title },
+            slug = slug.ifBlank { known.slug },
+            coverImage = coverImage.ifBlank { known.coverImage },
+            synopsis = synopsis.ifBlank { known.synopsis },
+            status = if (bare || status == MangaStatus.UNKNOWN.name) known.status else status,
+            rating = if (rating > 0f) rating else known.rating,
+            genresCsv = genresCsv.ifBlank { known.genresCsv },
+            latestChapterNumber = if (latestChapterNumber > 0f) latestChapterNumber else known.latestChapterNumber
+        )
+    }
+
+    /**
+     * Forgets titles that were only passed by in a list, once a day: those not seen for a month that
+     * are not in history, My List or the downloads.
+     */
+    suspend fun removeOldTitles(now: Long = System.currentTimeMillis()) {
+        if (now - prefs.titlesCleanedAt < DAY_MS) return
+        runCatching {
+            val before = now - KEEP_TITLES_MS
+            val old = db.mangaDao().getUnusedMangas(before)
+                .filter { downloads?.savedChapterList(it.sourceId, it.id.removePrefix("${it.sourceId}:")) == null }
+            old.map { it.id }.chunked(500).forEach { db.mangaDao().deleteUnusedMangas(it, before) }
+            prefs.titlesCleanedAt = now
+        }
     }
 
     // --- Reading history ------------------------------------------------------------------------
@@ -621,10 +708,25 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         )
     }
 
-    suspend fun clearHistory() = quietly { db.historyDao().clearHistory() }
+    suspend fun clearHistory() = quietly {
+        db.historyDao().clearHistory()
+        onHistoryChanged?.invoke()
+    }
 
-    /** Forgets one title's reading progress (the History list's remove button). */
-    suspend fun removeFromHistory(manga: Manga) = quietly { db.historyDao().deleteHistory(manga.key) }
+    /**
+     * Forgets one title's reading progress (the History list's remove button): every copy the list
+     * shows as this one entry, or the copy from another source would take its place.
+     */
+    suspend fun removeFromHistory(manga: Manga) = quietly {
+        copiesOf(manga, db.historyDao().getHistoryRows().first().map { it.manga }).forEach { db.historyDao().deleteHistory(it) }
+        onHistoryChanged?.invoke()
+    }
+
+    /** Keys of the titles in [among] that the lists show as the same series as [manga] (see [dedupeSeries]). */
+    private fun copiesOf(manga: Manga, among: List<MangaEntity>): Set<String> {
+        val name = normalize(manga.title)
+        return among.filter { name.isNotEmpty() && normalize(it.title) == name }.map { it.id }.toSet() + manga.key
+    }
 
     suspend fun clearLibrary() = quietly { db.bookmarkDao().clearBookmarks() }
 
@@ -637,9 +739,10 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         val dao = db.bookmarkDao()
         val k = manga.key
         if (dao.getBookmarkOnce(k) != null) {
-            dao.deleteBookmark(k)
+            // Every copy My List shows as this one entry (saved from two sources).
+            copiesOf(manga, dao.getBookmarkedMangas().first()).forEach { dao.deleteBookmark(it) }
         } else {
-            db.mangaDao().insertManga(manga.toEntity())
+            store(listOf(manga))
             dao.upsertBookmark(BookmarkEntity(k, BookmarkStatus.READING.name, System.currentTimeMillis()))
         }
     }
@@ -710,6 +813,8 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         const val MIRROR_SEARCH_TIMEOUT_MS = 12_000L
         /** Chapter ids borrowed from another source: "m|<sourceId>|<chapterId>". */
         const val MIRROR_PREFIX = "m|"
+        const val DAY_MS = 24L * 3600 * 1000
+        const val KEEP_TITLES_MS = 30 * DAY_MS
         const val MAX_CACHE_ENTRIES = 300
         const val CACHE_TRIM_BATCH = 30
     }

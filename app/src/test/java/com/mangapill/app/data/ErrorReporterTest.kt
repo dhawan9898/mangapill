@@ -24,13 +24,14 @@ class ErrorReporterTest {
     private val sent = ArrayList<JSONArray>()
     private val auth = ArrayList<String?>()
     private var online = true
+    private var code = 201
 
     private val server = Interceptor { chain ->
         if (!online) throw IOException("offline")
         val request = chain.request()
         sent += JSONArray(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
         auth += request.header("Authorization")
-        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(201).message("Created")
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("Created")
             .body("".toResponseBody("application/json".toMediaType())).build()
     }
 
@@ -80,6 +81,26 @@ class ErrorReporterTest {
         assertEquals("crash", sent.single().getJSONObject(0).getString("kind"))
         assertTrue(sent.single().getJSONObject(0).getString("stack").contains("IllegalStateException"))
         assertNull("queue emptied once sent", kv["error_queue"])
+    }
+
+    @Test fun aPersonalServersKeyIsNeverReported() = runBlocking {
+        kv["error_queue"] = """[{"message":"old http://nas/api/opds/SECRETKEY/x","context":{"url":"http://nas/api/opds/SECRETKEY/x"}}]"""
+        setup()
+        val url = "http://192.168.1.5:5000/api/opds/SECRETKEY/series/3"
+        ErrorReporter.report("source", "Kavita: HTTP 500 $url", IOException("failed $url"), mapOf("url" to url, "manga" to "s:$url"))
+        ErrorReporter.flush()
+        val body = sent.single().toString()
+        assertEquals("the queued one is sent too", 2, sent.single().length())
+        assertFalse(body, body.contains("SECRETKEY"))
+        assertTrue(body, body.contains("192.168.1.5"))
+    }
+
+    @Test fun reportsAreKeptWhileTheServerIsBusy() = runBlocking {
+        setup()
+        ErrorReporter.report("download", "disk full")
+        for (busy in listOf(429, 408)) { code = busy; ErrorReporter.flush(); assertTrue(kv["error_queue"]!!.contains("disk full")) }
+        code = 400; ErrorReporter.flush()
+        assertNull("refused for good", kv["error_queue"])
     }
 
     @Test fun fingerprintsGroupVariants() {

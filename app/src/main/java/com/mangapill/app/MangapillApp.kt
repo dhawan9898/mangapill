@@ -25,7 +25,7 @@ class MangapillApp : Application(), ImageLoaderFactory {
 
     /** The user's account: syncs reading progress, My List and settings between devices. */
     val cloud: CloudSync by lazy {
-        LibrarySync.create(this, BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_KEY, AppDatabase.getInstance(this), repository.prefs)
+        LibrarySync.create(this, BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_KEY, AppDatabase.getInstance(this), repository.prefs) { repository.onHistoryChanged?.invoke() }
             .also { sync -> repository.onLibraryChanged = { sync.schedule() } }
     }
 
@@ -35,11 +35,26 @@ class MangapillApp : Application(), ImageLoaderFactory {
         CrashLog.install(filesDir, version)
         startErrorReporting(version)
         repository.onHistoryChanged = { ContinueReadingWidget.refresh(this) }
+        refreshWidgetOnLeaving()
+        val connectivity = getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        repository.isOnline = { runCatching { connectivity == null || connectivity.activeNetwork != null }.getOrDefault(true) }
+        com.mangapill.app.data.appScope("cleanup").launch { repository.removeOldTitles() }
         // Remote kill switch for broken sources (data/RemoteSources.kt).
         com.mangapill.app.data.appScope("remote-config").launch {
             com.mangapill.app.data.RemoteSources.refresh(repository.prefs)
         }
     }
+
+    /** The home screen comes next: the widget shows the last page read, even inside its refresh pause. */
+    private fun refreshWidgetOnLeaving() = registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+        override fun onActivityStopped(activity: android.app.Activity) = ContinueReadingWidget.refresh(this@MangapillApp, force = true)
+        override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) = Unit
+        override fun onActivityStarted(activity: android.app.Activity) = Unit
+        override fun onActivityResumed(activity: android.app.Activity) = Unit
+        override fun onActivityPaused(activity: android.app.Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) = Unit
+        override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+    })
 
     /** Failures go to the app_errors table (see data/ErrorReporter.kt). */
     private fun startErrorReporting(version: String) {

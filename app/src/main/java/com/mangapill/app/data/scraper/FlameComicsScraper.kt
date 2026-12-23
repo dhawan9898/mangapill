@@ -44,7 +44,7 @@ class FlameComicsScraper : BaseScraper() {
 
     override suspend fun getMangaDetails(sourceMangaId: String): Manga {
         val seriesId = normalizeSeriesId(sourceMangaId)
-        val doc = fetchDocument("/series/$seriesId")
+        val doc = fetchTitlePage("/series/$seriesId")
 
         val title: String
         var cover = ""
@@ -94,7 +94,7 @@ class FlameComicsScraper : BaseScraper() {
 
     override suspend fun getChapterList(sourceMangaId: String): List<Chapter> {
         val seriesId = normalizeSeriesId(sourceMangaId)
-        val doc = fetchDocument("/series/$seriesId")
+        val doc = fetchTitlePage("/series/$seriesId")
         val chapters = ArrayList<Chapter>()
 
         val nextData = getNextData(doc)

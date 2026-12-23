@@ -30,7 +30,11 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-class ScraperException(message: String, cause: Throwable? = null) : IOException(message, cause)
+/**
+ * [readable]: the message was written for the reader and may be shown as it is. A message copied from
+ * the error underneath (a socket, a proxy) is not; ErrorText then says it in plain words.
+ */
+class ScraperException(message: String, cause: Throwable? = null, val readable: Boolean = cause == null) : IOException(message, cause)
 
 /**
  * Base class for every provider. Subclasses only describe URLs and parsing; this class owns the
@@ -54,12 +58,18 @@ abstract class BaseScraper {
     /** Referer the source's image CDN expects (hotlink protection), or null if it needs none. */
     open val imageReferer: String? get() = "$baseUrl/"
 
+    /** How long the page addresses [getChapterPages] returns stay valid. */
+    open val pageUrlTtlMs: Long = 30 * 60_000L
+
     protected open val userAgent: String = DEFAULT_USER_AGENT
     protected open val maxRetries = 2
     protected open val minDelayBetweenRequestsMs = 250L
 
     private val gate = Mutex()
     private var lastRequestTimestamp = 0L
+
+    /** The source asked for a pause (HTTP 429, Retry-After) until this time. */
+    @Volatile private var busyUntil = 0L
 
     // ---- Capabilities -------------------------------------------------------------------------
 
@@ -111,8 +121,17 @@ abstract class BaseScraper {
         // IllegalArgumentException, which is not an IOException: fail like any other bad request.
         if (fullUrl.toHttpUrlOrNull() == null) throw ScraperException("$sourceName: invalid address")
         var lastError: Exception? = null
+        var attempt = 0
+        var attemptsAllowed = maxRetries
 
-        for (attempt in 1..maxRetries) {
+        while (attempt < attemptsAllowed) {
+            attempt++
+            val pause = busyUntil - System.currentTimeMillis()
+            if (pause > MAX_BUSY_WAIT_MS) {
+                lastError = lastError ?: HttpFailure(429, "$sourceName returned HTTP 429")
+                break
+            }
+            if (pause > 0) delay(pause)
             throttle()
             try {
                 val builder = Request.Builder()
@@ -128,6 +147,7 @@ abstract class BaseScraper {
                 }
 
                 val response = sharedClient.newCall(builder.build()).await()
+                val retryAfter = response.header("Retry-After")
                 val (code, body) = withContext(Dispatchers.IO) {
                     response.use { it.code to it.body?.string().orEmpty() }
                 }
@@ -137,7 +157,8 @@ abstract class BaseScraper {
                     throw HttpFailure(
                         code,
                         if (blocked) "$sourceName is protected by Cloudflare and blocked the request"
-                        else "$sourceName returned HTTP $code"
+                        else "$sourceName returned HTTP $code",
+                        retryAfter
                     )
                 }
                 return body
@@ -149,15 +170,47 @@ abstract class BaseScraper {
                     )
                     throw ScraperException(e.message ?: "HTTP ${e.code}", e)
                 }
+                val asked = retryAfterMs(e.retryAfter, System.currentTimeMillis())
+                if (e.code == 429 || asked != null) {
+                    // Wait as long as the source asks, or longer each time when it does not say. The
+                    // pause holds for every request to this source, not only this one.
+                    attemptsAllowed = maxOf(maxRetries, BUSY_ATTEMPTS)
+                    busyUntil = System.currentTimeMillis() + (asked ?: (BUSY_BACKOFF_MS * attempt * attempt))
+                    continue
+                }
             } catch (e: IOException) {
                 lastError = e
             }
-            if (attempt < maxRetries) delay(600L * attempt)
+            if (attempt < attemptsAllowed) delay(600L * attempt)
         }
         com.mangapill.app.data.ErrorReporter.report(
-            "source", "$sourceName: ${lastError?.message ?: "request failed"}", lastError, mapOf("source" to sourceId, "url" to fullUrl, "attempts" to maxRetries)
+            "source", "$sourceName: ${lastError?.message ?: "request failed"}", lastError, mapOf("source" to sourceId, "url" to fullUrl, "attempts" to attempt)
         )
-        throw ScraperException(lastError?.message ?: "Failed to fetch $fullUrl", lastError)
+        throw ScraperException(lastError?.message ?: "$sourceName could not be reached", lastError, readable = false)
+    }
+
+    private class TitlePage {
+        val lock = Mutex()
+        var html: String? = null
+        var at = 0L
+    }
+
+    private val titlePages = object : LinkedHashMap<String, TitlePage>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TitlePage>?) = size > 8
+    }
+
+    /**
+     * A title's own page. Most sites put the details and the chapter list on the same page, and the app
+     * asks for both at once: the second request waits for the first and uses its answer.
+     */
+    protected suspend fun fetchTitlePage(url: String): Document {
+        val fullUrl = absolute(url)
+        val page = synchronized(titlePages) { titlePages.getOrPut(fullUrl) { TitlePage() } }
+        val html = page.lock.withLock {
+            page.html?.takeIf { System.currentTimeMillis() - page.at < TITLE_PAGE_TTL_MS }
+                ?: fetchText(fullUrl).also { page.html = it; page.at = System.currentTimeMillis() }
+        }
+        return withContext(Dispatchers.Default) { Jsoup.parse(html, fullUrl) }
     }
 
     protected suspend fun fetchDocument(url: String, form: Map<String, String>? = null): Document {
@@ -188,7 +241,7 @@ abstract class BaseScraper {
         id.trimEnd('/').substringAfterLast('/').split('-', '_').filter { it.isNotBlank() }
             .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
 
-    private class HttpFailure(val code: Int, message: String) : IOException(message)
+    private class HttpFailure(val code: Int, message: String, val retryAfter: String? = null) : IOException(message)
 
     private class MemoryCookieJar : CookieJar {
         private val store = ConcurrentHashMap<String, List<Cookie>>()
@@ -220,6 +273,25 @@ abstract class BaseScraper {
             val h = host.lowercase()
             val mangaDex = h == "mangadex.org" || h.endsWith(".mangadex.org") || h.endsWith(".mangadex.network")
             return if (mangaDex) APP_USER_AGENT else DEFAULT_USER_AGENT
+        }
+
+        /** A source that asks for a longer pause than this fails at once instead of holding the screen. */
+        private const val MAX_BUSY_WAIT_MS = 8_000L
+        private const val BUSY_BACKOFF_MS = 1_500L
+        private const val BUSY_ATTEMPTS = 3
+        private const val MAX_RETRY_AFTER_MS = 10 * 60_000L
+        private const val TITLE_PAGE_TTL_MS = 15_000L
+
+        /** A Retry-After header (seconds, or an HTTP date) as milliseconds from [now]; null when absent or unreadable. */
+        internal fun retryAfterMs(header: String?, now: Long): Long? {
+            val text = header?.trim().orEmpty()
+            if (text.isEmpty()) return null
+            val ms = text.toLongOrNull()?.takeIf { it < Long.MAX_VALUE / 1000 }?.times(1000)
+                ?: runCatching {
+                    java.time.ZonedDateTime.parse(text, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - now
+                }.getOrNull()
+                ?: return null
+            return ms.coerceIn(0L, MAX_RETRY_AFTER_MS)
         }
 
         private val IMAGE_ATTRS = listOf("data-src", "data-lazy-src", "data-original", "data-cfsrc", "src")

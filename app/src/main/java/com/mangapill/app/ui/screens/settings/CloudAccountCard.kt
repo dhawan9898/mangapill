@@ -178,7 +178,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = e.message ?: "Something went wrong. Try again."
+                message = com.mangapill.app.data.ErrorText.describeSync(e)
             } finally {
                 busy = false
             }
@@ -201,7 +201,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = e.message ?: "Verification failed. Check the code and try again."
+                message = com.mangapill.app.data.ErrorText.describeSync(e)
             } finally {
                 busy = false
             }
@@ -220,7 +220,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = e.message ?: "Could not resend code."
+                message = com.mangapill.app.data.ErrorText.describeSync(e)
             } finally {
                 busy = false
             }
@@ -240,6 +240,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
                     Text(
                         when {
                             status.email == null -> "Sign in to keep your reading progress, My List and settings the same on every device."
+                            status.otherAccountsLibrary -> "Not syncing yet"
                             status.syncing -> "Syncing…"
                             else -> syncedLabel(status.lastSyncedAt)
                         },
@@ -249,7 +250,9 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
             }
             Spacer(Modifier.height(12.dp))
 
-            if (status.email != null) {
+            if (status.email != null && status.otherAccountsLibrary) {
+                AccountChangeChoice(cloud, status.email.orEmpty())
+            } else if (status.email != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton(
                         "Sync now", { scope.launch { cloud.syncNow() } }, Modifier.weight(1f),
@@ -371,5 +374,34 @@ private fun syncedLabel(at: Long?): String {
         minutes < 1 -> "Synced just now"
         minutes < 60 -> "Synced $minutes min ago"
         else -> "Synced " + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(at))
+    }
+}
+
+/** Shown after signing in with a different account than the one this phone's library was synced with. */
+@Composable
+private fun AccountChangeChoice(cloud: CloudSync, email: String) {
+    // Not the card's scope: the answer must be carried out even if the window is closed right after.
+    val scope = remember { com.mangapill.app.data.appScope("account-change") }
+    var replacing by remember { mutableStateOf(false) }
+    fun choose(choice: com.mangapill.app.data.sync.AccountChange) { scope.launch { cloud.resolveAccountChange(choice) } }
+
+    if (replacing) {
+        com.mangapill.app.ui.components.ConfirmDialog(
+            title = "Replace this phone's library?",
+            message = "Reading history and My List on this phone are removed and the ones saved in $email take their place. Downloads stay.",
+            confirmLabel = "Replace",
+            onConfirm = { replacing = false; choose(com.mangapill.app.data.sync.AccountChange.REPLACE) },
+            onDismiss = { replacing = false }
+        )
+    }
+    Text(
+        "The library on this phone belongs to a different account. What should happen to it?",
+        color = TextPrimary, fontSize = 13.sp, lineHeight = 18.sp
+    )
+    Spacer(Modifier.height(10.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PillButton("Add it to this account", { choose(com.mangapill.app.data.sync.AccountChange.MERGE) }, Modifier.fillMaxWidth(), background = PurpleAccent, contentColor = Color.White)
+        PillButton("Use this account's library", { replacing = true }, Modifier.fillMaxWidth())
+        PillButton("Sign out", { scope.launch { cloud.signOut() } }, Modifier.fillMaxWidth(), icon = Icons.Outlined.Logout)
     }
 }

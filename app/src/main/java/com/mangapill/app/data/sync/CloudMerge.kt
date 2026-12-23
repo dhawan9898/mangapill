@@ -56,10 +56,15 @@ object CloudMerge {
         return out
     }
 
-    private fun records(value: Any?, key: (JSONObject) -> String): Map<String, Any> {
+    private fun records(value: Any?, key: (JSONObject) -> String, stamp: ((JSONObject) -> Long)?): Map<String, Any> {
         val array = value as? JSONArray ?: return emptyMap()
         val out = LinkedHashMap<String, Any>()
-        for (i in 0 until array.length()) array.optJSONObject(i)?.let { out[key(it)] = it }
+        for (i in 0 until array.length()) array.optJSONObject(i)?.let { record ->
+            val k = key(record)
+            // The same record twice (one device wrote it an older way): the newer one counts.
+            val other = out[k] as? JSONObject
+            if (other == null || stamp == null || stamp(record) >= stamp(other)) out[k] = record
+        }
         return out
     }
 
@@ -82,7 +87,7 @@ object CloudMerge {
             is CollectionSpec.Records -> {
                 val stamp = spec.stamp
                 val merged = mergeEntries(
-                    records(base, spec.key), records(local, spec.key), records(remote, spec.key),
+                    records(base, spec.key, stamp), records(local, spec.key, stamp), records(remote, spec.key, stamp),
                     stamp?.let { s -> { v: Any -> s(v as JSONObject) } }
                 ).values.map { it as JSONObject }
                 JSONArray(if (stamp != null) merged.sortedByDescending { stamp(it) } else merged)

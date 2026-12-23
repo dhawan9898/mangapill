@@ -11,6 +11,8 @@ import android.text.format.DateUtils
 import android.view.View
 import android.widget.RemoteViews
 import com.mangapill.app.data.local.AppDatabase
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -32,6 +34,7 @@ class ContinueReadingWidget : AppWidgetProvider() {
         private val scope = com.mangapill.app.data.appScope("widget")
         private const val THROTTLE_MS = 20_000L
         @Volatile private var lastRefresh = 0L
+        private var later: Job? = null
         private val ROWS = listOf(
             Triple(R.id.row1, R.id.row1_title, R.id.row1_sub),
             Triple(R.id.row2, R.id.row2_title, R.id.row2_sub),
@@ -45,7 +48,16 @@ class ContinueReadingWidget : AppWidgetProvider() {
 
         private fun refreshNow(context: Context, force: Boolean) {
             val now = System.currentTimeMillis()
-            if (!force && now - lastRefresh < THROTTLE_MS) return
+            if (!force && now - lastRefresh < THROTTLE_MS) {
+                // Too soon: once more when the pause is over, so the last page read is not missed.
+                synchronized(this) {
+                    if (later?.isActive != true) later = scope.launch {
+                        delay(THROTTLE_MS - (now - lastRefresh))
+                        runCatching { refreshNow(context.applicationContext, true) }
+                    }
+                }
+                return
+            }
             lastRefresh = now
             val app = context.applicationContext
             val manager = AppWidgetManager.getInstance(app) ?: return

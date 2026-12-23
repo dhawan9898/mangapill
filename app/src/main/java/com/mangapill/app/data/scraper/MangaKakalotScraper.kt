@@ -37,7 +37,7 @@ class MangaKakalotScraper : BaseScraper() {
         parseCards(fetchDocument("/manga_list?type=latest&category=all&state=all&page=1"))
 
     override suspend fun getMangaDetails(sourceMangaId: String): Manga {
-        val doc = fetchDocument(sourceMangaId)
+        val doc = fetchTitlePage(sourceMangaId)
         val title = doc.selectFirst(".story-info-right h1, .manga-info-text h1")?.text()?.trim().orEmpty()
             .ifBlank { prettifySlug(sourceMangaId) }
         val cover = doc.selectFirst(".info-image img, .manga-info-pic img")?.imageSrc().orEmpty()
@@ -64,7 +64,7 @@ class MangaKakalotScraper : BaseScraper() {
     }
 
     override suspend fun getChapterList(sourceMangaId: String): List<Chapter> {
-        val doc = fetchDocument(sourceMangaId)
+        val doc = fetchTitlePage(sourceMangaId)
         val rows = doc.select(".row-content-chapter li, .chapter-list .row")
         return rows.mapNotNull { row ->
             val a = row.selectFirst("a") ?: return@mapNotNull null

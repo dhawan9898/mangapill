@@ -1,5 +1,6 @@
 package com.mangapill.app.data
 
+import com.mangapill.app.data.opds.PersonalUrls
 import com.mangapill.app.data.sync.KeyValueStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,12 +30,13 @@ import java.util.concurrent.TimeUnit
  * Reporting must never make things worse, so: [report] never throws and only queues; the same error
  * is sent once per app session (later sightings are counted); a session sends at most
  * [MAX_PER_SESSION] reports; reports wait in storage while offline; URLs lose their query strings
- * and secrets are removed from the context. Until [configure] is called nothing is sent.
+ * and keys, personal servers are reported by host only, and secrets are removed from the context. Until [configure] is called nothing is sent.
  */
 object ErrorReporter {
     private const val APP = "mangapill"
     private const val MAX_PER_SESSION = 150
     private const val MAX_QUEUED = 60
+    private val RETRY_CODES = setOf(401, 408, 429)
     private const val QUEUE_KEY = "error_queue"
     private val JSON_TYPE = "application/json".toMediaType()
 
@@ -42,6 +44,9 @@ object ErrorReporter {
         val url: String, val key: String, val version: String, val device: String,
         val store: KeyValueStore, val token: () -> String?, val client: OkHttpClient
     )
+
+    /** Hosts of the reader's own servers: nothing but the host of their addresses is reported. */
+    @Volatile var personalHosts: Set<String> = emptySet()
 
     @Volatile private var config: Config? = null
     private val lock = Any()
@@ -63,7 +68,11 @@ object ErrorReporter {
             config = c
             runCatching {
                 val saved = JSONArray(c.store.get(QUEUE_KEY) ?: "[]")
-                val restored = (0 until saved.length()).mapNotNull { saved.optJSONObject(it) }
+                // Cleaned again: an older version may have queued addresses with a key in them.
+                val restored = (0 until saved.length()).mapNotNull { saved.optJSONObject(it) }.onEach { row ->
+                    for (k in listOf("message", "stack")) if (row.has(k)) row.put(k, scrubUrls(row.optString(k)))
+                    row.optJSONObject("context")?.let { ctx -> row.put("context", JSONObject(scrubUrls(ctx.toString().replace("\\/", "/")))) }
+                }
                 queue.addAll(0, restored)
                 while (queue.size > MAX_QUEUED) queue.removeAt(0)
             }
@@ -71,8 +80,8 @@ object ErrorReporter {
         if (queue.isNotEmpty()) schedule(3_000)
     }
 
-    /** Removes query strings and fragments from every URL in a text (keys and tokens live there). */
-    fun scrubUrls(text: String): String = Regex("""(https?://[^\s?#"'<>]+)[?#][^\s"'<>]*""").replace(text) { it.groupValues[1] }
+    /** Removes query strings, fragments, sign-ins and keys from every URL in a text; see [PersonalUrls.forReport]. */
+    fun scrubUrls(text: String): String = PersonalUrls.forReport(text, personalHosts)
 
     /** Same error, same fingerprint: digits, ids and URLs are blurred so variants group together. */
     fun fingerprint(kind: String, message: String, stack: String?): String {
@@ -221,9 +230,9 @@ object ErrorReporter {
                         .post(JSONArray(batch).toString().toRequestBody(JSON_TYPE))
                         .build()
                     c.client.newCall(request).execute().use { r ->
-                        // Sent, or refused for good (a 4xx other than an expired token): drop them,
-                        // so one bad report cannot block the rest forever.
-                        !(r.isSuccessful || (r.code in 400..499 && r.code != 401))
+                        // Sent, or refused for good (a 4xx other than an expired token or a busy
+                        // server): drop them, so one bad report cannot block the rest forever.
+                        !(r.isSuccessful || (r.code in 400..499 && r.code !in RETRY_CODES))
                     }
                 }.getOrDefault(true)
             }

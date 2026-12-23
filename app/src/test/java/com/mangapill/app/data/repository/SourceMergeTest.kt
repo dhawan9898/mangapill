@@ -15,6 +15,12 @@ class SourceMergeTest {
     }
 
     @Test
+    fun onlyKnownLabelsAreIgnoredSoEditionsStay() {
+        assertEquals(normalizeTitle("Solo Leveling"), normalizeTitle("Solo Leveling (Official) [Manhwa]"))
+        assertEquals(2, interleaveSources(listOf(listOf(m("One Piece", "x"), m("One Piece (Official Colored)", "x")))).size)
+    }
+
+    @Test
     fun aSingleSourceKeepsItsOrderButLosesRepeatedEntries() {
         // The same entry twice would be the same lazy-list key twice: a crash on screen.
         val only = listOf(m("A", "x"), m("B", "x"), m("A", "x"))

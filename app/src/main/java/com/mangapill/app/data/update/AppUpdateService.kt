@@ -14,6 +14,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 
+/** An update problem whose message is written for the reader. */
+class UpdateException(message: String) : IOException(message)
+
 data class UpdateInfo(
     val version: String,
     val releaseNotes: String,
@@ -39,12 +42,10 @@ object AppUpdateService {
             .header("User-Agent", "MangapillApp")
             .build()
 
-        val response = BaseScraper.sharedClient.newCall(request).execute()
-        if (!response.isSuccessful) {
-            throw IOException("GitHub API returned HTTP ${response.code}")
+        val bodyStr = BaseScraper.sharedClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw UpdateException("GitHub API returned HTTP ${response.code}")
+            response.body?.string() ?: throw UpdateException("Empty response from GitHub")
         }
-
-        val bodyStr = response.body?.string() ?: throw IOException("Empty response from GitHub")
         val json = JSONObject(bodyStr)
 
         val tagName = json.optString("tag_name", "").trim()
@@ -104,7 +105,7 @@ object AppUpdateService {
         onProgress: (Float) -> Unit
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            if (!isTrustedApkUrl(apkUrl)) throw IOException("Updates can only be downloaded from GitHub over https.")
+            if (!isTrustedApkUrl(apkUrl)) throw UpdateException("Updates can only be downloaded from GitHub over https.")
             val request = Request.Builder()
                 .url(apkUrl)
                 .header("User-Agent", BaseScraper.DEFAULT_USER_AGENT)
@@ -120,17 +121,19 @@ object AppUpdateService {
             if (!response.isSuccessful) {
                 val code = response.code
                 response.close()
-                throw IOException("Failed to download APK: HTTP $code")
+                throw UpdateException("Failed to download APK: HTTP $code")
             }
             // Redirects are followed by the client: make sure the file really came from GitHub.
             if (!isTrustedApkUrl(response.request.url.toString())) {
                 response.close()
-                throw IOException("The update link redirected somewhere that is not GitHub. Will not install.")
+                throw UpdateException("The update link redirected somewhere that is not GitHub. Will not install.")
             }
 
-            val body = response.body ?: throw IOException("Empty APK download body")
+            val body = response.body ?: throw UpdateException("Empty APK download body")
             val totalBytes = body.contentLength()
-            val apkFile = File(context.cacheDir, "mangapill-update.apk")
+            // The only folder the installer may read from (res/xml/file_paths.xml).
+            val apkFile = File(File(context.cacheDir, "updates").apply { mkdirs() }, "mangapill-update.apk")
+            File(context.cacheDir, "mangapill-update.apk").delete() // where older versions left it
             if (apkFile.exists()) {
                 apkFile.delete()
             }
@@ -164,11 +167,11 @@ object AppUpdateService {
             val received = apkFile.length()
             if (expected > 0 && received < expected) {
                 apkFile.delete()
-                throw IOException("The download stopped early ($received of $expected bytes).")
+                throw UpdateException("The download stopped early ($received of $expected bytes).")
             }
             if (received < 1_000_000L) {
                 apkFile.delete()
-                throw IOException("The downloaded file is too small ($received bytes) to be the app.")
+                throw UpdateException("The downloaded file is too small ($received bytes) to be the app.")
             }
 
             withContext(Dispatchers.Main) {

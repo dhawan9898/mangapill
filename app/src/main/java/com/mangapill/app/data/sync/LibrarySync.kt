@@ -6,17 +6,22 @@ import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.local.BookmarkEntity
 import com.mangapill.app.data.local.MangaEntity
 import com.mangapill.app.data.local.ReadingHistoryEntity
+import com.mangapill.app.data.opds.PersonalUrls
 import com.mangapill.app.data.prefs.AppPrefs
 import com.mangapill.app.data.model.ReaderMode
 import com.mangapill.app.ui.theme.AppTheme
 import com.mangapill.app.data.scraper.BaseScraper
+import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * What Mangapill syncs: reading progress per title, My List, the titles those two refer to (so a
  * title read on another device shows with its name and cover here) and the reader/appearance
- * settings. OPDS servers and their passwords stay on the device.
+ * settings. OPDS servers and their passwords stay on the device, and so do their addresses: titles
+ * and chapters of a personal server are identified by address, which can hold a private key, so those
+ * ids are concealed on the way out and turned back on the way in ([PersonalUrls]). The database keeps
+ * the real ones.
  */
 object LibrarySync {
     val collections: Map<String, CollectionSpec> = linkedMapOf(
@@ -26,18 +31,17 @@ object LibrarySync {
         "preferences" to CollectionSpec.Blob
     )
 
-    fun create(context: Context, url: String, publicKey: String, db: AppDatabase, prefs: AppPrefs): CloudSync {
-        val sp = context.getSharedPreferences("mangapill_cloud", Context.MODE_PRIVATE)
-        val store = object : KeyValueStore {
-            override fun get(key: String): String? = sp.getString(key, null)
-            override fun set(key: String, value: String?) {
-                sp.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
-            }
-        }
+    /** [onApplied]: called after a sync changed the library on this device. */
+    fun create(
+        context: Context, url: String, publicKey: String, db: AppDatabase, prefs: AppPrefs,
+        client: OkHttpClient = BaseScraper.sharedClient, onApplied: () -> Unit = {}
+    ): CloudSync {
+        val store = SealedStore(context.getSharedPreferences("mangapill_cloud", Context.MODE_PRIVATE), setOf(CloudSync.SESSION))
         return CloudSync(
-            url, publicKey, "mangapill", collections, store, BaseScraper.sharedClient,
-            read = { read(db, prefs) },
-            write = { write(db, prefs, it) }
+            url, publicKey, "mangapill", collections, store, client,
+            read = { restoreIds(db, prefs); read(db, prefs) },
+            write = { write(db, prefs, it); onApplied() },
+            upgrade = ::upgrade
         )
     }
 
@@ -47,7 +51,7 @@ object LibrarySync {
         val ids = (history.map { it.mangaId } + bookmarks.map { it.mangaId }).distinct()
         val titles = JSONObject()
         for (chunk in ids.chunked(500)) db.mangaDao().getMangasByIds(chunk).forEach { titles.put(it.id, it.toJson()) }
-        return mapOf(
+        val state = mapOf(
             "history" to JSONArray(history.map { it.toJson() }),
             "bookmarks" to JSONArray(bookmarks.map { it.toJson() }),
             "titles" to titles,
@@ -58,18 +62,111 @@ object LibrarySync {
                 .put("keepScreenOn", prefs.keepScreenOn.value)
                 .put("tapToTurn", prefs.tapToTurn.value)
         )
+        return state.mapValues { (kind, value) -> upgrade(kind, value) }
     }
 
+    /**
+     * A collection with the addresses of personal servers concealed. Applied to what is sent, to what
+     * the cloud holds and to the last synced state, so rows an older version uploaded with an address
+     * (and its key) match, and are replaced by the next sync.
+     */
+    internal fun upgrade(kind: String, data: Any?): Any? = when (kind) {
+        "history" -> (data as? JSONArray)?.let { rows -> JSONArray(rows.objects().map { o ->
+            val id = o.optString("mangaId")
+            val chapter = o.optString("chapterId")
+            if (!PersonalUrls.isPersonal(id) && !PersonalUrls.isPersonal(chapter)) o
+            else o.copy().put("mangaId", concealId(id, id)).put("chapterId", concealId(chapter, id))
+        }) } ?: data
+        "bookmarks" -> (data as? JSONArray)?.let { rows -> JSONArray(rows.objects().map { o ->
+            val id = o.optString("mangaId")
+            if (PersonalUrls.isPersonal(id)) o.copy().put("mangaId", concealId(id, id)) else o
+        }) } ?: data
+        "titles" -> (data as? JSONObject)?.let { titles -> JSONObject().also { out ->
+            for (key in titles.keys()) {
+                val o = titles.optJSONObject(key) ?: continue
+                if (!PersonalUrls.isPersonal(key)) { out.put(key, o); continue }
+                val id = concealId(key, key)
+                // The cover is an address on the server too, and no other device could load it.
+                out.put(id, o.copy().put("id", id).put("slug", id.substringAfter(':')).put("coverImage", ""))
+            }
+        } } ?: data
+        else -> data
+    }
+
+    /** [id] (of title [mangaId], or of one of its chapters) without the server's address. */
+    private fun concealId(id: String, mangaId: String): String =
+        if (PersonalUrls.isPersonal(id) || PersonalUrls.isPersonal(mangaId)) PersonalUrls.conceal(id) else id
+
+    /** The id on this device when its server is set up here; otherwise unchanged. */
+    private fun reveal(id: String, mangaId: String, prefs: AppPrefs): String {
+        if (PersonalUrls.SERVER !in id) return id
+        val source = if (id.startsWith("m|")) id.split('|')[1] else mangaId.substringBefore(':')
+        val server = prefs.opdsServers.value.firstOrNull { it.sourceId == source } ?: return id
+        return PersonalUrls.reveal(id, server.idUrl.ifEmpty { server.url }) ?: id
+    }
+
+    /**
+     * Rows whose ids are still concealed although their server is set up here: another device synced
+     * them before this one was updated, or the server was added again. Gives them their real ids.
+     */
+    private suspend fun restoreIds(db: AppDatabase, prefs: AppPrefs) {
+        val history = db.historyDao().getAllHistory()
+        val bookmarks = db.bookmarkDao().getAllBookmarks()
+        if (history.none { PersonalUrls.SERVER in it.mangaId || PersonalUrls.SERVER in it.chapterId } && bookmarks.none { PersonalUrls.SERVER in it.mangaId }) return
+        db.withTransaction {
+            suspend fun title(old: String, new: String) {
+                if (old == new || db.mangaDao().getMangaById(new) != null) return
+                db.mangaDao().getMangaById(old)?.let { db.mangaDao().insertManga(it.copy(id = new, slug = new.substringAfter(':'))) }
+            }
+            val stamps = history.associate { it.mangaId to it.lastReadAt }
+            for (h in history) {
+                val row = h.copy(mangaId = reveal(h.mangaId, h.mangaId, prefs), chapterId = reveal(h.chapterId, h.mangaId, prefs))
+                if (row == h) continue
+                title(h.mangaId, row.mangaId)
+                if (row.mangaId != h.mangaId) {
+                    db.historyDao().deleteHistory(h.mangaId)
+                    if ((stamps[row.mangaId] ?: Long.MIN_VALUE) >= row.lastReadAt) continue
+                }
+                db.historyDao().upsertHistory(row)
+            }
+            for (b in bookmarks) {
+                val id = reveal(b.mangaId, b.mangaId, prefs)
+                if (id == b.mangaId) continue
+                title(b.mangaId, id)
+                db.bookmarkDao().deleteBookmark(b.mangaId)
+                db.bookmarkDao().upsertBookmark(b.copy(mangaId = id))
+            }
+        }
+    }
+
+    private fun JSONObject.copy(): JSONObject = JSONObject().also { out -> for (k in keys()) out.put(k, opt(k)) }
+
     private suspend fun write(db: AppDatabase, prefs: AppPrefs, state: Map<String, Any?>) {
-        val history = (state["history"] as? JSONArray).objects().mapNotNull { it.toHistory() }
-        val bookmarks = (state["bookmarks"] as? JSONArray).objects().mapNotNull { it.toBookmark() }
-        val titles = state["titles"] as? JSONObject
+        val incoming = (state["history"] as? JSONArray).objects().mapNotNull { it.toHistory() }
+        val saved = (state["bookmarks"] as? JSONArray).objects().mapNotNull { it.toBookmark() }
+        val syncedTitles = state["titles"] as? JSONObject
         db.withTransaction {
             // Titles first: history and My List are shown through them. Ones already here are kept
             // as they are (they may be fresher than the synced copy).
+            val here = db.historyDao().getAllHistory()
+            // Ids as they are on this device: from the rows already here, else from the server's address.
+            val known = (here.map { it.mangaId } + db.bookmarkDao().getAllBookmarks().map { it.mangaId })
+                .filter(PersonalUrls::isPersonal).associateBy(PersonalUrls::conceal)
+            fun localId(id: String) = known[id] ?: reveal(id, id, prefs)
+            val chapters = here.associate { it.mangaId to it.chapterId }
+            val history = incoming.map { h ->
+                val id = localId(h.mangaId)
+                val chapter = chapters[id]?.takeIf { concealId(it, id) == h.chapterId } ?: reveal(h.chapterId, id, prefs)
+                h.copy(mangaId = id, chapterId = chapter)
+            }
+            val bookmarks = saved.map { it.copy(mangaId = localId(it.mangaId)) }
+            val titles = JSONObject()
+            syncedTitles?.keys()?.forEach { k -> syncedTitles.optJSONObject(k)?.let { titles.put(localId(k), it) } }
             val wanted = (history.map { it.mangaId } + bookmarks.map { it.mangaId }).distinct()
             val have = wanted.chunked(500).flatMap { db.mangaDao().getMangasByIds(it) }.map { it.id }.toSet()
-            val missing = wanted.filter { it !in have }.mapNotNull { titles?.optJSONObject(it)?.toManga() }
+            val missing = wanted.filter { it !in have }.mapNotNull { id ->
+                titles.optJSONObject(id)?.toManga()?.let { if (PersonalUrls.isPersonal(id)) it.copy(id = id, slug = id.substringAfter(':')) else it }
+            }
             if (missing.isNotEmpty()) db.mangaDao().insertMangas(missing)
 
             val keepHistory = history.map { it.mangaId }.toSet()

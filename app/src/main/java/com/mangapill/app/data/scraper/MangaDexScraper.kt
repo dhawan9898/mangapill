@@ -25,6 +25,9 @@ class MangaDexScraper : BaseScraper() {
     override val imageReferer: String? = null
     override val supportsHiddenGems = true
 
+    // MangaDex guarantees an image address for 15 minutes only.
+    override val pageUrlTtlMs = 10 * 60_000L
+
     override fun supports(filters: SearchFilters): Boolean =
         (filters.type == null || filters.type in LANGUAGES) &&
             (filters.status == null || filters.status in setOf("ongoing", "completed", "hiatus")) &&
@@ -75,36 +78,75 @@ class MangaDexScraper : BaseScraper() {
     }
 
     override suspend fun getChapterList(sourceMangaId: String): List<Chapter> {
-        val byNumber = LinkedHashMap<String, Chapter>()
+        val rows = ArrayList<FeedRow>()
         var offset = 0
-        repeat(6) {
+        for (page in 0 until 6) {
             val json = getJson(
                 "/manga/$sourceMangaId/feed?limit=500&offset=$offset&translatedLanguage[]=en&order[chapter]=desc" +
                     "&includeExternalUrl=0&contentRating[]=safe&contentRating[]=suggestive" +
                     "&contentRating[]=erotica&contentRating[]=pornographic"
             )
             val data = json.optJSONArray("data") ?: JSONArray()
-            for (i in 0 until data.length()) {
-                val ch = data.optJSONObject(i) ?: continue
-                val chapterId = ch.optString("id").takeIf { it.isNotBlank() } ?: continue
-                val attrs = ch.optJSONObject("attributes") ?: continue
-                if (attrs.optStringOrNull("externalUrl") != null || attrs.optInt("pages", 0) == 0) continue
-                val numberText = attrs.optStringOrNull("chapter")
-                val key = numberText ?: chapterId
-                if (byNumber.containsKey(key)) continue // several scanlation groups: keep the first
-                val title = attrs.optStringOrNull("title")
-                byNumber[key] = Chapter(
-                    id = chapterId,
-                    mangaId = sourceMangaId,
-                    chapterNumber = numberText?.toFloatOrNull() ?: 0f,
-                    title = title ?: if (numberText == null) "Oneshot" else null,
-                    releaseDate = attrs.optStringOrNull("publishAt")?.take(10)
-                )
-            }
+            rows += parseFeed(sourceMangaId, data)
             offset += data.length()
-            if (data.length() == 0 || offset >= json.optInt("total", 0)) return byNumber.values.toList()
+            if (data.length() == 0 || offset >= json.optInt("total", 0)) break
         }
-        return byNumber.values.toList()
+        // The same number in two volumes: either the numbering restarts in every volume, or two groups
+        // disagree about the volume. MangaDex knows which; if it cannot be asked, nothing is hidden.
+        val restarts = sameNumberInSeveralVolumes(rows) && try {
+            getJson("/manga/$sourceMangaId").getJSONObject("data").getJSONObject("attributes")
+                .optBoolean("chapterNumbersResetOnNewVolume", false)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            true
+        }
+        return oneChapterPerNumber(rows, restarts)
+    }
+
+    internal class FeedRow(val chapter: Chapter, val number: String?, val volume: String?)
+
+    internal fun parseFeed(mangaId: String, data: JSONArray): List<FeedRow> = (0 until data.length()).mapNotNull { i ->
+        val ch = data.optJSONObject(i) ?: return@mapNotNull null
+        val chapterId = ch.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val attrs = ch.optJSONObject("attributes") ?: return@mapNotNull null
+        if (attrs.optStringOrNull("externalUrl") != null || attrs.optInt("pages", 0) == 0) return@mapNotNull null
+        val number = attrs.optStringOrNull("chapter")
+        FeedRow(
+            Chapter(
+                id = chapterId,
+                mangaId = mangaId,
+                chapterNumber = number?.toFloatOrNull() ?: 0f,
+                title = attrs.optStringOrNull("title") ?: if (number == null) "Oneshot" else null,
+                releaseDate = attrs.optStringOrNull("publishAt")?.take(10)
+            ),
+            number, attrs.optStringOrNull("volume")
+        )
+    }
+
+    internal fun sameNumberInSeveralVolumes(rows: List<FeedRow>): Boolean =
+        rows.filter { it.number != null && it.volume != null }.groupBy { it.number }
+            .any { (_, same) -> same.distinctBy { it.volume }.size > 1 }
+
+    /**
+     * One entry per chapter (several scanlation groups upload the same one: the first is kept). With
+     * [restarts] (chapter 1 exists in every volume) the volume is part of what makes a chapter, its
+     * title says which volume it is from, and the list runs from the last volume to the first.
+     */
+    internal fun oneChapterPerNumber(rows: List<FeedRow>, restarts: Boolean): List<Chapter> {
+        if (!restarts) return rows.distinctBy { it.number ?: it.chapter.id }.map { it.chapter }
+        val inAVolume = rows.filter { it.volume != null }.mapNotNull { it.number }.toSet()
+        return rows
+            .filterNot { it.volume == null && it.number in inAVolume }
+            .distinctBy { r -> r.number?.let { "${r.volume}|$it" } ?: r.chapter.id }
+            .sortedWith(
+                compareByDescending<FeedRow> { it.volume?.toFloatOrNull() ?: Float.MAX_VALUE }
+                    .thenByDescending { it.chapter.chapterNumber }
+            )
+            .map { r ->
+                if (r.volume == null) r.chapter
+                else r.chapter.copy(title = listOfNotNull("Vol. ${r.volume}", r.chapter.title).joinToString(" · "))
+            }
     }
 
     override suspend fun getChapterPages(sourceChapterId: String): List<PageImage> {

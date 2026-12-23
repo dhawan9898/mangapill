@@ -134,13 +134,13 @@ fun OpdsServersCard(repository: MangaRepository) {
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PrimaryButton(
                         onClick = {
-                            val server = OpdsServer(
+                            val server = repository.prefs.reconnected(OpdsServer(
                                 id = UUID.randomUUID().toString().take(8),
                                 name = name.trim().ifBlank { OpdsScraper.origin(OpdsServer.normalizeUrl(url)).substringAfter("://") },
                                 url = OpdsServer.normalizeUrl(url),
                                 username = username.trim(),
                                 password = password
-                            )
+                            ))
                             testing = true
                             error = null
                             scope.launch {
@@ -194,8 +194,8 @@ private fun friendlyError(e: Exception): String {
         "401" in msg || "403" in msg -> "The server refused the credentials (HTTP 401/403). Check username and password."
         "404" in msg -> "Nothing found at that address (HTTP 404). Check the catalog path."
         "CLEARTEXT" in msg.uppercase() -> "Plain HTTP was refused by the system."
-        msg.isNotBlank() -> msg
-        else -> "Could not reach the server"
+        e is com.mangapill.app.data.scraper.ScraperException && e.readable -> msg
+        else -> "Could not reach the server. Check the address and that you are on the same network."
     }
 }
 

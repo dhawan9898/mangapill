@@ -1,6 +1,10 @@
 package com.mangapill.app.data.repository
 
 import com.mangapill.app.data.scraper.MangaDexScraper
+import com.mangapill.app.data.model.Manga
+import com.mangapill.app.data.model.MangaStatus
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -42,3 +46,25 @@ enum class HomeRail(val title: String, val subtitle: String? = null, val seeAll:
         fun isoDate(ms: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date(ms))
     }
 }
+
+/** A rail as kept on the phone, so it shows its own titles offline. */
+internal fun encodeRail(items: List<Manga>): String = JSONArray(items.map { m ->
+    JSONObject().put("id", m.id).put("source", m.sourceId).put("title", m.title).put("slug", m.slug)
+        .put("cover", m.coverImage).put("synopsis", m.synopsis.take(600)).put("status", m.status.name)
+        .put("rating", m.rating.toDouble()).put("genres", JSONArray(m.genres))
+}).toString()
+
+internal fun decodeRail(json: String?): List<Manga> = runCatching {
+    val array = JSONArray(json ?: "[]")
+    (0 until array.length()).mapNotNull { array.optJSONObject(it) }.filter { it.optString("id").isNotEmpty() }.map { o ->
+        val genres = o.optJSONArray("genres") ?: JSONArray()
+        Manga(
+            id = o.optString("id"), title = o.optString("title"), slug = o.optString("slug"), coverImage = o.optString("cover"),
+            synopsis = o.optString("synopsis"),
+            status = MangaStatus.entries.firstOrNull { it.name == o.optString("status") } ?: MangaStatus.UNKNOWN,
+            rating = o.optDouble("rating", 0.0).toFloat(),
+            genres = (0 until genres.length()).map { genres.optString(it) },
+            sourceId = o.optString("source")
+        )
+    }
+}.getOrDefault(emptyList())
