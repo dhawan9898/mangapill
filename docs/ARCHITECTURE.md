@@ -105,7 +105,13 @@ those chapters open there.
 | `mangas` | `id` = `"<sourceId>:<sourceMangaId>"` | title, slug, coverImage, synopsis, status, rating, genresCsv, sourceId, latestChapterNumber, cachedAt |
 | `chapters` | `id` | mangaId, chapterNumber, title, releaseDate, url |
 | `reading_history` | `mangaId` (same key as `mangas.id`) | chapterId, chapterNumber, lastReadPage, scrollPercentage, lastReadAt |
+| `chapter_progress` | `mangaId`, `chapterId` | chapterNumber, lastReadPage, scrollPercentage, finished, lastReadAt |
+| `read_marks` | `mangaId` | readBelow |
 | `bookmarks` | `mangaId` | status, addedAt |
+
+`reading_history` is the place a series is resumed; `chapter_progress` is what was read of each chapter
+(ticks, start page). `read_marks` keeps the ticks of series read before version 2, when every chapter
+below the saved one counted as read. Schema changes come with a step in `Migrations.kt`.
 
 Source mapping is part of the key, so the same title from two sources is two rows.
 
@@ -114,6 +120,10 @@ Source mapping is part of the key, so the same title from two sources is two row
 * Webtoon mode: zero-gap vertical `LazyColumn`. Paged mode: `HorizontalPager`; right-to-left mode is the same
   pager mirrored. The chosen mode is saved (Settings → Reader) and every chapter opens in it. Paged modes end
   with a "next chapter" page, and tapping the outer thirds turns pages.
-* Progress (page + percentage) is written to Room on every page change and restored when reopening.
+* Progress (page + percentage) is written to Room per chapter on every page change and restored when reopening.
+* Resume (`data/repository/ReadingProgress.kt`): the chapter being read, or the next once it is finished.
+  Opening an earlier chapter does not move the place until that chapter is read to its end. A chapter whose
+  id is gone is found by its number, then the nearest earlier chapter. The series page offers a second
+  place when the reader has gone back.
 * The next 4 pages are pre-fetched; near the end of a chapter the whole next chapter is downloaded into
   Coil's disk cache so it opens instantly and survives a poor connection.

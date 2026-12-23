@@ -87,6 +87,17 @@ data class ReadingHistory(
     val lastReadAt: Long = System.currentTimeMillis()
 )
 
+/** How far one chapter was read. */
+data class ChapterProgress(
+    val chapterId: String,
+    val chapterNumber: Float,
+    val lastReadPage: Int = 1,
+    val scrollPercentage: Float = 0f,
+    /** Read to its end at least once. */
+    val finished: Boolean = false,
+    val lastReadAt: Long = 0L
+)
+
 data class Bookmark(
     val mangaId: String,
     val status: BookmarkStatus = BookmarkStatus.READING,

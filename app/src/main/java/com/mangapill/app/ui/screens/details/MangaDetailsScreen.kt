@@ -89,7 +89,22 @@ import com.mangapill.app.ui.theme.PurpleAccent
 import com.mangapill.app.ui.theme.TextMuted
 import com.mangapill.app.ui.theme.TextPrimary
 import com.mangapill.app.ui.theme.TextSecondary
-import kotlinx.coroutines.async
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import com.mangapill.app.data.repository.ResumeKind
+import com.mangapill.app.data.repository.ResumeTarget
+import com.mangapill.app.data.repository.resumeTarget
+import kotlinx.coroutines.CancellationException
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.outlined.LiveTv
@@ -106,17 +121,21 @@ fun MangaDetailsScreen(
     val scope = rememberCoroutineScope()
 
     var manga by remember { mutableStateOf<Manga?>(null) }
-    var chapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
+    // Coming back from the reader shows the list it was opened from at once, at the same position.
+    var chapters by remember { mutableStateOf(repository.recentChapterList(sourceId, mangaId)) }
     var loading by remember { mutableStateOf(true) }
+    var chaptersLoading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var chaptersError by remember { mutableStateOf<String?>(null) }
     var reloadTick by remember { mutableIntStateOf(0) }
 
-    var chapterFilter by remember { mutableStateOf("") }
-    var newestFirst by remember { mutableStateOf(true) }
-    var synopsisExpanded by remember { mutableStateOf(false) }
+    var chapterFilter by rememberSaveable { mutableStateOf("") }
+    val seriesKey = "$sourceId:$mangaId"
+    var newestFirst by remember(seriesKey) { mutableStateOf(!repository.prefs.isOldestFirst(seriesKey)) }
+    var synopsisExpanded by rememberSaveable { mutableStateOf(false) }
 
-    val progress by remember(sourceId, mangaId) { repository.getReadingHistory(sourceId, mangaId) }.collectAsState(initial = null)
+    // Null until read from the database, so the button never offers chapter 1 for a moment first.
+    val progress by remember(sourceId, mangaId) { repository.seriesProgress(sourceId, mangaId) }.collectAsState(initial = null)
     val bookmarked by remember(sourceId, mangaId) { repository.isBookmarked(sourceId, mangaId) }.collectAsState(initial = false)
 
     // Offline downloads: state per chapter, and the chapter whose removal is being confirmed.
@@ -139,17 +158,31 @@ fun MangaDetailsScreen(
     LaunchedEffect(sourceId, mangaId, reloadTick) {
         loading = true
         error = null
-        chaptersError = null
-        // Load both in parallel; the chapter list failing must not hide the manga itself.
-        val details = async { runCatching { repository.getMangaDetails(sourceId, mangaId) } }
-        val list = async { runCatching { repository.getChapterList(sourceId, mangaId, force = reloadTick > 0) } }
-        val d = details.await()
-        val c = list.await()
-        manga = d.getOrNull()
-        chapters = c.getOrDefault(emptyList())
-        error = d.exceptionOrNull()?.let { friendlyError(it) }
-        chaptersError = c.exceptionOrNull()?.let { friendlyError(it) }
-        loading = false
+        // The two load side by side and each shows as soon as it is there.
+        launch {
+            // What is saved on the phone first: a slow source must not keep the page empty.
+            if (manga == null) manga = repository.savedManga(sourceId, mangaId)
+            try {
+                manga = repository.getMangaDetails(sourceId, mangaId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = friendlyError(e)
+            }
+            loading = false
+        }
+        launch {
+            chaptersLoading = true
+            chaptersError = null
+            try {
+                chapters = repository.getChapterList(sourceId, mangaId, force = reloadTick > 0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                chaptersError = friendlyError(e)
+            }
+            chaptersLoading = false
+        }
     }
 
     val visibleChapters = remember(chapters, chapterFilter, newestFirst) {
@@ -160,6 +193,12 @@ fun MangaDetailsScreen(
         // Scrapers return newest first.
         if (newestFirst) filtered else filtered.reversed()
     }
+
+    val readIds = remember(chapters, progress) { progress?.readIds(chapters).orEmpty() }
+    val target = remember(chapters, progress) { progress?.let { resumeTarget(chapters, it) } }
+    val listState = rememberLazyListState()
+    // Once the cover has scrolled away, a bar with the title takes its place.
+    val scrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
 
     Box(Modifier.fillMaxSize()) {
         val m = manga
@@ -178,6 +217,7 @@ fun MangaDetailsScreen(
             }
 
             else -> LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -185,24 +225,28 @@ fun MangaDetailsScreen(
 
                 item {
                     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val target = remember(chapters, progress) { pickStartChapter(chapters, progress?.chapterId) }
+                        val fontScale = LocalDensity.current.fontScale
+                        val start: @Composable (Modifier) -> Unit = { modifier ->
                             PrimaryButton(
-                                onClick = { target?.let(safeChapterSelect) },
+                                onClick = { target?.let { safeChapterSelect(it.chapter) } },
                                 enabled = target != null,
-                                modifier = Modifier.weight(1f)
+                                modifier = modifier
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = when {
-                                        target == null -> "No chapters"
-                                        progress != null -> "Resume Ch. ${formatChapterNumber(progress!!.chapterNumber)}"
-                                        else -> "Start reading"
+                                        target != null -> target.label
+                                        chaptersLoading || progress == null -> "Loading…"
+                                        else -> "No chapters"
                                     },
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+                        val actions: @Composable () -> Unit = {
                             GlassIconButton(
                                 icon = if (bookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                 contentDescription = if (bookmarked) "Remove from library" else "Add to library",
@@ -215,6 +259,33 @@ fun MangaDetailsScreen(
                                 icon = Icons.Outlined.LiveTv,
                                 contentDescription = "Watch the anime in AniStream",
                                 onClick = { com.mangapill.app.CrossApp.watchAnime(ctx, m.title) }
+                            )
+                        }
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            // A narrow phone or large text: the main button gets a line of its own.
+                            if (maxWidth / fontScale < 270.dp) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    start(Modifier.fillMaxWidth())
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { actions() }
+                                }
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    start(Modifier.weight(1f))
+                                    actions()
+                                }
+                            }
+                        }
+                        target?.other?.let { other ->
+                            Text(
+                                text = "Or go to Ch. ${formatChapterNumber(other.chapterNumber)}",
+                                color = PurpleAccent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { safeChapterSelect(other) }
+                                    .minimumInteractiveComponentSize()
+                                    .padding(horizontal = 4.dp)
                             )
                         }
 
@@ -254,7 +325,7 @@ fun MangaDetailsScreen(
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
                                         .clickable { synopsisExpanded = !synopsisExpanded }
-                                        .padding(vertical = 6.dp)
+                                        .minimumInteractiveComponentSize()
                                 )
                             }
                         }
@@ -287,7 +358,10 @@ fun MangaDetailsScreen(
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
-                                        .clickable { newestFirst = !newestFirst }
+                                        .clickable {
+                                            newestFirst = !newestFirst
+                                            repository.prefs.setOldestFirst(seriesKey, !newestFirst)
+                                        }
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -321,7 +395,7 @@ fun MangaDetailsScreen(
 
                 if (chapters.isEmpty()) {
                     item {
-                        if (loading) {
+                        if (chaptersLoading) {
                             Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(56.dp).clip(RoundedCornerShape(12.dp)).shimmer())
                         } else {
                             StateMessage(
@@ -338,8 +412,8 @@ fun MangaDetailsScreen(
                 items(visibleChapters, key = { it.id }) { chapter ->
                     ChapterRow(
                         chapter = chapter,
-                        isCurrent = progress?.chapterId == chapter.id,
-                        isRead = progress?.let { it.chapterNumber > chapter.chapterNumber } == true,
+                        isCurrent = target?.kind != ResumeKind.START && target?.chapter?.id == chapter.id,
+                        isRead = chapter.id in readIds,
                         onClick = { safeChapterSelect(chapter) },
                         showDownload = downloads != null,
                         download = downloads?.let { downloadStates[it.keyOf(sourceId, mangaId, chapter.id)] },
@@ -371,6 +445,29 @@ fun MangaDetailsScreen(
             )
         }
 
+        AnimatedVisibility(visible = m != null && scrolled, enter = fadeIn(), exit = fadeOut()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(OledBackground)
+                    .statusBarsPadding()
+                    // The same height as the back button and its margins, which sit on top of the bar.
+                    .heightIn(min = 64.dp)
+                    .padding(start = 66.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = m?.title.orEmpty(),
+                    color = TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() }
+                )
+            }
+        }
+
         // Floating back button, above everything else.
         GlassIconButton(
             icon = Icons.AutoMirrored.Filled.ArrowBack,
@@ -383,11 +480,12 @@ fun MangaDetailsScreen(
 
 @Composable
 private fun Hero(manga: Manga) {
-    Box(Modifier.fillMaxWidth().height(340.dp)) {
+    // Taller when large text needs it.
+    Box(Modifier.fillMaxWidth().heightIn(min = 340.dp), contentAlignment = Alignment.BottomStart) {
         // Blurred backdrop that dissolves into the aurora background instead of ending in a hard edge.
         Box(
             Modifier
-                .fillMaxSize()
+                .matchParentSize()
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                 .drawWithContent {
                     drawContent()
@@ -404,7 +502,7 @@ private fun Hero(manga: Manga) {
             Box(Modifier.fillMaxSize().background(if (light) Color.White.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.35f)))
         }
         Row(
-            modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 16.dp),
+            modifier = Modifier.statusBarsPadding().padding(horizontal = 16.dp).padding(top = 64.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.Bottom
         ) {
@@ -493,6 +591,7 @@ private fun DownloadControl(state: DownloadState?, onDownload: () -> Unit, onRem
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .clickable { if (state == null || state is DownloadState.Failed) onDownload() else onRemove(state) }
+            .minimumInteractiveComponentSize()
             .padding(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -528,12 +627,17 @@ private fun DetailsSkeleton() {
     }
 }
 
-fun pickStartChapter(chapters: List<Chapter>, resumeChapterId: String?): Chapter? {
-    if (chapters.isEmpty()) return null
-    resumeChapterId?.let { id -> chapters.firstOrNull { it.id == id }?.let { return it } }
-    // Lists are newest-first, so the first chapter of the story is the last entry.
-    return chapters.last()
-}
+/** What the main button says: always the chapter it opens. */
+val ResumeTarget.label: String
+    get() {
+        val number = "Ch. ${formatChapterNumber(chapter.chapterNumber)}"
+        return when (kind) {
+            ResumeKind.START -> "Start reading"
+            ResumeKind.RESUME -> "Resume $number"
+            ResumeKind.NEXT -> "Continue with $number"
+            ResumeKind.CAUGHT_UP -> "Caught up · $number"
+        }
+    }
 
 fun formatChapterNumber(n: Float): String =
     if (n % 1f == 0f) n.toInt().toString() else n.toString()
