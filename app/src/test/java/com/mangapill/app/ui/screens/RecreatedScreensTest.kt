@@ -50,7 +50,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w393dp-h851dp-xhdpi")
 class RecreatedScreensTest {
-    @get:Rule val rule = createComposeRule()
+    private val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java).allowMainThreadQueries().build()
+    @get:Rule(order = 0) val closing = ClosesAfter { db.close() }
+    @get:Rule(order = 1) val rule = createComposeRule()
 
     @Test fun aRecreatedActivityKeepsItsSearch() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -88,7 +90,6 @@ class RecreatedScreensTest {
         val prefs = AppPrefs(ApplicationProvider.getApplicationContext())
         val server = OpdsServer("r${http.port}", "Test", "http://localhost:${http.port}/")
         prefs.saveOpdsServer(server)
-        val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java).allowMainThreadQueries().build()
         val repo = MangaRepository(db, prefs)
         val scope = MainScope()
         try {
@@ -114,7 +115,6 @@ class RecreatedScreensTest {
             scope.cancel()
             prefs.removeOpdsServer(server.id)
             http.shutdown()
-            db.close()
         }
     }
 

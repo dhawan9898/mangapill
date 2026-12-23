@@ -412,7 +412,7 @@ fun MangaDetailsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Chapters (${chapters.size})", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
+                            Text(if (chapters.isEmpty()) "Chapters" else "Chapters (${chapters.size})", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 // Saves every chapter listed below (all of them, or the ones the filter shows).
                                 if (downloads != null && visibleChapters.isNotEmpty()) {

@@ -62,8 +62,6 @@ interface HistoryDao {
     @Query("SELECT * FROM reading_history")
     suspend fun getAllHistory(): List<ReadingHistoryEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertHistories(history: List<ReadingHistoryEntity>)
 
     /** Forgets all reading progress, per chapter included. */
     @Transaction

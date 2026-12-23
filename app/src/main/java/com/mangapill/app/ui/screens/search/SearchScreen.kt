@@ -168,6 +168,7 @@ fun SearchScreen(
                     results = state.results,
                     pending = state.searchPending,
                     searching = state.isSearching,
+                    failed = state.searchError != null,
                     recents = recents,
                     onPick = open,
                     onRecent = { q ->

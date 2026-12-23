@@ -42,7 +42,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w393dp-h851dp-port-xhdpi", application = android.app.Application::class)
 class CombinedFlowsTest {
-    @get:Rule val rule = createComposeRule()
+    @get:Rule(order = 0) val closing = ClosesAfter { db.close() }
+    @get:Rule(order = 1) val rule = createComposeRule()
     private val ctx: Context = ApplicationProvider.getApplicationContext()
     private val db = Room.inMemoryDatabaseBuilder(ctx, AppDatabase::class.java).allowMainThreadQueries().build()
     private val prefs = AppPrefs(ctx)
@@ -78,7 +79,7 @@ class CombinedFlowsTest {
         runBlocking { db.mangaDao().insertManga(MangaEntity("$source:$manga", "Iron Tide", "", "", "", "ONGOING", 7f, "", source, 0f)) }
     }
 
-    @After fun stop() { http.shutdown(); db.close() }
+    @After fun stop() = http.shutdown()
 
     private fun waitFor(text: String) = rule.waitUntil(15_000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
 
