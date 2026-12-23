@@ -16,7 +16,7 @@ object PersonalUrls {
 
     private val URL = Regex("""(https?)://([^\s/?#"'<>]+)([^\s"'<>]*)""", RegexOption.IGNORE_CASE)
     private val KEY = Regex("""\{#([0-9a-f]{12})\}""")
-    private val SECRET_NAME = Regex("api[-_]?key|token|secret|pass|auth|session|signature|^(key|sig)$", RegexOption.IGNORE_CASE)
+    private val SECRET_NAME = Regex("api[-_]?key|token|secret|pass|pwd|auth|session|signature|^(key|sig|user|username|login)$", RegexOption.IGNORE_CASE)
     private val VERSION = Regex("""v\d+(\.\d+)*""", RegexOption.IGNORE_CASE)
     private val UUID = Regex("""[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}""", RegexOption.IGNORE_CASE)
 
@@ -25,6 +25,9 @@ object PersonalUrls {
 
     /** Every address in [text] without its host and keys. Text that was concealed before stays the same. */
     fun conceal(text: String): String = URL.replace(text) { SERVER + withoutKeys(it.groupValues[3]) { key -> "{#${fingerprint(key)}}" } }
+
+    /** A server's address as a backup keeps it: keys concealed, and no query at all. */
+    fun concealedRoot(url: String): String = conceal(url).substringBefore('?').trimEnd('/')
 
     /**
      * Undoes [conceal] with the address of the server ([root]). Null when it holds a key that is not

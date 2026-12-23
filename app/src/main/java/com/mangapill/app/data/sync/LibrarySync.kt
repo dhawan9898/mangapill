@@ -24,13 +24,19 @@ import org.json.JSONObject
  * the real ones.
  */
 object LibrarySync {
+    private const val CATEGORIES = "categories"
+    /** The status of every "bookmarks" row: the only one older versions ever wrote. */
+    private const val SAVED = "READING"
+
     val collections: Map<String, CollectionSpec> = linkedMapOf(
         "history" to CollectionSpec.Records({ it.optString("mangaId") }, { it.optLong("lastReadAt") }),
-        // Stamped, so a changed category wins over the older copy. Rows without updatedAt (saved, or
-        // rewritten by an older version) count from when they were saved.
-        "bookmarks" to CollectionSpec.Records({ it.optString("mangaId") }, { maxOf(it.optLong("addedAt"), it.optLong("updatedAt")) }),
+        "bookmarks" to CollectionSpec.Records({ it.optString("mangaId") }),
         "titles" to CollectionSpec.Lookup,
-        "preferences" to CollectionSpec.Blob
+        "preferences" to CollectionSpec.Blob,
+        // Apart from "bookmarks", whose rows stay exactly as versions without categories write them:
+        // those compare and rewrite them, and would undo a category or bring back a removed title.
+        // They never read or write this collection. Last, so a server that refused it loses nothing else.
+        CATEGORIES to CollectionSpec.Records({ it.optString("mangaId") }, { it.optLong("updatedAt") })
     )
 
     /** [onApplied]: called after a sync changed the library on this device. */
@@ -43,11 +49,12 @@ object LibrarySync {
             url, publicKey, "mangapill", collections, store, client,
             read = { restoreIds(db, prefs); read(db, prefs) },
             write = { write(db, prefs, it); onApplied() },
-            upgrade = ::upgrade
+            upgrade = ::upgrade,
+            optional = setOf(CATEGORIES)
         )
     }
 
-    private suspend fun read(db: AppDatabase, prefs: AppPrefs): Map<String, Any?> {
+    internal suspend fun read(db: AppDatabase, prefs: AppPrefs): Map<String, Any?> {
         val history = db.historyDao().getAllHistory()
         val bookmarks = db.bookmarkDao().getAllBookmarks()
         val ids = (history.map { it.mangaId } + bookmarks.map { it.mangaId }).distinct()
@@ -55,7 +62,10 @@ object LibrarySync {
         for (chunk in ids.chunked(500)) db.mangaDao().getMangasByIds(chunk).forEach { titles.put(it.id, it.toJson()) }
         val state = mapOf(
             "history" to JSONArray(history.map { it.toJson() }),
-            "bookmarks" to JSONArray(bookmarks.map { it.toJson() }),
+            "bookmarks" to JSONArray(bookmarks.map { JSONObject().put("mangaId", it.mangaId).put("status", SAVED).put("addedAt", it.addedAt) }),
+            CATEGORIES to JSONArray(bookmarks.filter { it.updatedAt > 0 }.map {
+                JSONObject().put("mangaId", it.mangaId).put("status", it.status).put("updatedAt", it.updatedAt)
+            }),
             "titles" to titles,
             "preferences" to JSONObject()
                 .put("readerMode", prefs.readerMode.value.name)
@@ -79,7 +89,7 @@ object LibrarySync {
             if (!PersonalUrls.isPersonal(id) && !PersonalUrls.isPersonal(chapter)) o
             else o.copy().put("mangaId", concealId(id, id)).put("chapterId", concealId(chapter, id))
         }) } ?: data
-        "bookmarks" -> (data as? JSONArray)?.let { rows -> JSONArray(rows.objects().map { o ->
+        "bookmarks", CATEGORIES -> (data as? JSONArray)?.let { rows -> JSONArray(rows.objects().map { o ->
             val id = o.optString("mangaId")
             if (PersonalUrls.isPersonal(id)) o.copy().put("mangaId", concealId(id, id)) else o
         }) } ?: data
@@ -162,7 +172,7 @@ object LibrarySync {
 
     private fun JSONObject.copy(): JSONObject = JSONObject().also { out -> for (k in keys()) out.put(k, opt(k)) }
 
-    private suspend fun write(db: AppDatabase, prefs: AppPrefs, state: Map<String, Any?>) {
+    internal suspend fun write(db: AppDatabase, prefs: AppPrefs, state: Map<String, Any?>) {
         val incoming = (state["history"] as? JSONArray).objects().mapNotNull { it.toHistory() }
         val saved = (state["bookmarks"] as? JSONArray).objects().mapNotNull { it.toBookmark() }
         val syncedTitles = state["titles"] as? JSONObject
@@ -180,7 +190,13 @@ object LibrarySync {
                 val chapter = chapters[id]?.takeIf { concealId(it, id) == h.chapterId } ?: reveal(h.chapterId, id, prefs)
                 h.copy(mangaId = id, chapterId = chapter)
             }
-            val bookmarks = saved.map { it.copy(mangaId = localId(it.mangaId)) }
+            val categories = (state[CATEGORIES] as? JSONArray).objects().associateBy { localId(it.optString("mangaId")) }
+            val bookmarks = saved.map { row ->
+                val id = localId(row.mangaId)
+                // One from before the title was saved (removed and saved again since) no longer applies.
+                val category = categories[id]?.takeIf { it.optLong("updatedAt") >= row.addedAt }
+                BookmarkEntity(id, category?.optString("status") ?: SAVED, row.addedAt, category?.optLong("updatedAt") ?: 0L)
+            }
             val titles = JSONObject()
             syncedTitles?.keys()?.forEach { k -> syncedTitles.optJSONObject(k)?.let { titles.put(localId(k), it) } }
             val wanted = (history.map { it.mangaId } + bookmarks.map { it.mangaId }).distinct()

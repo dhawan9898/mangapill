@@ -73,7 +73,9 @@ class CloudSync(
     /** Replaces the app's data with the merged result. */
     private val write: suspend (Map<String, Any?>) -> Unit,
     /** Brings a collection stored by an older version (in the cloud, or as the last synced state) into today's form. */
-    private val upgrade: (kind: String, data: Any?) -> Any? = { _, data -> data }
+    private val upgrade: (kind: String, data: Any?) -> Any? = { _, data -> data },
+    /** Collections the rest does not depend on: a server that refuses one still syncs the others. */
+    private val optional: Set<String> = emptySet()
 ) {
     private val base = url.trimEnd('/')
     private val configured = base.startsWith("https://") && publicKey.length > 20
@@ -199,24 +201,36 @@ class CloudSync(
      * Writes [changed], each row only if it is still the one in [remote]. False: another device wrote
      * one of them since it was read. The rows written before that stay; merging again covers them.
      */
-    private suspend fun push(changed: Map<String, Any?>, remote: Map<String, Row>, userId: String, bearer: String): Boolean {
-        val answer = "return=representation"
+    private suspend fun push(changed: Map<String, Any?>, remote: Map<String, Row>, userId: String, bearer: String, refused: MutableSet<String>): Boolean {
         for ((kind, value) in changed) {
-            val now = java.time.Instant.now().toString()
             val row = remote[kind]
-            val written = if (row == null) {
-                val body = JSONArray().put(JSONObject().put("user_id", userId).put("app", app).put("kind", kind).put("data", value).put("updated_at", now))
-                request("/rest/v1/user_data?on_conflict=user_id,app,kind&select=kind", "POST", body, bearer, "resolution=ignore-duplicates,$answer")
-            } else {
-                val version = row.updatedAt?.let { "eq.${enc(it)}" } ?: "is.null"
-                request(
-                    "/rest/v1/user_data?user_id=eq.${enc(userId)}&app=eq.${enc(app)}&kind=eq.${enc(kind)}&updated_at=$version&select=kind",
-                    "PATCH", JSONObject().put("data", value).put("updated_at", now), bearer, answer
-                )
+            // Nothing to say and no row yet: none is made.
+            if (kind in optional && row == null && (value as? JSONArray)?.length() == 0) continue
+            val written = try {
+                upload(kind, value, row, userId, bearer)
+            } catch (e: CloudException) {
+                if (kind !in optional || e.status !in 400..499 || e.status == 401 || e.status == 429) throw e
+                com.mangapill.app.data.ErrorReporter.report("sync", "The server refused $kind: ${e.message}", e)
+                refused += kind
+                continue
             }
             if ((runCatching { JSONArray(written).length() }.getOrDefault(0)) == 0) return false
         }
         return true
+    }
+
+    private suspend fun upload(kind: String, value: Any?, row: Row?, userId: String, bearer: String): String {
+        val answer = "return=representation"
+        val now = java.time.Instant.now().toString()
+        if (row == null) {
+            val body = JSONArray().put(JSONObject().put("user_id", userId).put("app", app).put("kind", kind).put("data", value).put("updated_at", now))
+            return request("/rest/v1/user_data?on_conflict=user_id,app,kind&select=kind", "POST", body, bearer, "resolution=ignore-duplicates,$answer")
+        }
+        val version = row.updatedAt?.let { "eq.${enc(it)}" } ?: "is.null"
+        return request(
+            "/rest/v1/user_data?user_id=eq.${enc(userId)}&app=eq.${enc(app)}&kind=eq.${enc(kind)}&updated_at=$version&select=kind",
+            "PATCH", JSONObject().put("data", value).put("updated_at", now), bearer, answer
+        )
     }
 
     private fun enc(text: String): String = URLEncoder.encode(text, "UTF-8")
@@ -232,6 +246,7 @@ class CloudSync(
         var local: Map<String, Any?>
         var merged: Map<String, Any?>
         var attempt = 0
+        val refused = HashSet<String>()
         while (true) {
             val remote = pull(bearer)
             local = read().let { data ->
@@ -248,7 +263,7 @@ class CloudSync(
             }
             // Compared with the row as it is stored, so one an older version wrote is rewritten.
             val changed = merged.filter { (kind, value) -> value != null && CloudMerge.canonical(value) != CloudMerge.canonical(remote[kind]?.data) }
-            if (push(changed, remote, userId, bearer)) break
+            if (push(changed, remote, userId, bearer, refused)) break
             if (++attempt >= MAX_ATTEMPTS) throw CloudException("Another device is syncing right now. This one will try again soon.")
             delay(150L * attempt + kotlin.random.Random.nextLong(200))
         }
@@ -266,7 +281,8 @@ class CloudSync(
             try { write(result) } finally { applying = false }
         }
         val state = JSONObject()
-        for ((kind, value) in merged) if (value != null) state.put(kind, value)
+        // What the server refused was never agreed on.
+        for ((kind, value) in merged) if (value != null && kind !in refused) state.put(kind, value)
         store.set(BASE, JSONObject().put("user", userId).put("state", state).toString())
         store.set(OWNER, userId)
         store.set(REPLACING, null)

@@ -73,9 +73,10 @@ pushes what changed. Rules worth keeping:
 
 ## Library categories, new chapters and backups
 
-* **Categories** (`BookmarkStatus`: Reading, Planned, Completed, Dropped) sync with My List. A saved
-  title is stamped with `updatedAt`, and the newest change wins. Versions without categories write rows
-  back without the stamp; the next sync of an updated device restores it.
+* **Categories** (`BookmarkStatus`: Reading, Planned, Completed, Dropped) sync in their own collection,
+  `categories` (mangaId, status, updatedAt; newest wins). `bookmarks` rows stay as versions without
+  categories write them, and those versions never touch `categories`. A server that refused the new
+  kind would still sync everything else.
 * **New chapters** (`data/updates`): every 12 hours WorkManager asks the sources of titles marked
   Reading or Planned. The first check of a series only records what is out. One notification lists
   everything waiting; Library → Updates shows it.

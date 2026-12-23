@@ -166,7 +166,7 @@ internal fun BackupSettings(repository: MangaRepository) {
     restored?.takeIf { it.serversToAdd.isNotEmpty() }?.let { result ->
         ConfirmDialog(
             title = "Add your servers again",
-            message = "Passwords and keys are not kept in backups. Add these under OPDS servers and their history comes back: " +
+            message = "Passwords and keys are not kept in backups. Add these under OPDS servers, with the same key as before, to get their history back: " +
                 result.serversToAdd.joinToString(", "),
             confirmLabel = "OK",
             onConfirm = { restored = null },

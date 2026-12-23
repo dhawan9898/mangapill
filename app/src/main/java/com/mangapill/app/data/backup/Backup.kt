@@ -90,7 +90,7 @@ class Backup(
         val authority = s.url.substringAfter("://").substringBefore('/')
         // An address that carries a key, a sign-in or a query is as good as a password: left out.
         val secret = "{#" in PersonalUrls.conceal(s.url) || '@' in authority || '?' in s.url
-        if (secret) out.put("concealedUrl", PersonalUrls.conceal(s.url)) else out.put("url", s.url).put("idUrl", safeIdUrl(s))
+        if (secret) out.put("concealedUrl", PersonalUrls.concealedRoot(s.url)) else out.put("url", s.url).put("idUrl", safeIdUrl(s))
         return out
     }
 
@@ -139,13 +139,23 @@ class Backup(
     suspend fun restore(text: String): RestoreResult {
         val file = parse(text)
         // Servers first, so the titles of those that can be set up get their real ids.
-        val toAdd = restoreServers(file.optJSONArray("servers").objects())
+        val (toAdd, renamed) = restoreServers(file.optJSONArray("servers").objects())
+        // A server already set up here under another id: the file's titles belong to that one.
+        fun here(raw: String): String = renamed.entries.fold(raw) { id, (old, new) ->
+            val from = OpdsServer.SOURCE_PREFIX + old
+            val to = OpdsServer.SOURCE_PREFIX + new
+            when {
+                id.startsWith("$from:") -> to + id.removePrefix(from)
+                id.startsWith("m|$from|") -> "m|" + to + id.removePrefix("m|$from")
+                else -> id
+            }
+        }
         var saved = 0
         var read = 0
         db.withTransaction {
-            val here = (db.historyDao().getAllHistory().map { it.mangaId } + db.bookmarkDao().getAllBookmarks().map { it.mangaId })
+            val known = (db.historyDao().getAllHistory().map { it.mangaId } + db.bookmarkDao().getAllBookmarks().map { it.mangaId })
                 .filter(PersonalUrls::isPersonal).associateBy(PersonalUrls::conceal)
-            fun localId(id: String) = here[id] ?: LibrarySync.reveal(id, id, prefs)
+            fun localId(raw: String) = here(raw).let { known[it] ?: LibrarySync.reveal(it, it, prefs) }
 
             for (o in file.optJSONArray("titles").objects()) {
                 val title = o.toManga() ?: continue
@@ -167,7 +177,7 @@ class Backup(
                 val id = localId(row.mangaId)
                 val old = db.historyDao().getHistoryOnce(id)
                 if (old == null || row.lastReadAt > old.lastReadAt) {
-                    db.historyDao().upsertHistory(row.copy(mangaId = id, chapterId = LibrarySync.reveal(row.chapterId, id, prefs)))
+                    db.historyDao().upsertHistory(row.copy(mangaId = id, chapterId = LibrarySync.reveal(here(row.chapterId), id, prefs)))
                     read++
                 }
             }
@@ -176,7 +186,7 @@ class Backup(
                 val rawChapter = o.optString("chapterId")
                 if (rawId.isEmpty() || rawChapter.isEmpty()) continue
                 val id = localId(rawId)
-                val chapter = LibrarySync.reveal(rawChapter, id, prefs)
+                val chapter = LibrarySync.reveal(here(rawChapter), id, prefs)
                 val old = db.historyDao().getChapterProgressOnce(id, chapter)
                 val row = ChapterProgressEntity(
                     id, chapter, o.optDouble("chapterNumber", 0.0).toFloat(), o.optInt("lastReadPage", 1),
@@ -194,24 +204,31 @@ class Backup(
                 if (below > (marks[id] ?: 0f)) db.historyDao().upsertReadMark(ReadMarkEntity(id, below))
             }
         }
-        file.optJSONObject("settings")?.let(::restoreSettings)
+        file.optJSONObject("settings")?.let { s -> restoreSettings(s) { raw -> here(raw).let { LibrarySync.reveal(it, it, prefs) } } }
         return RestoreResult(saved, read, toAdd)
     }
 
-    /** Sets up the servers that need nothing more; returns how to name the others. */
-    private fun restoreServers(servers: List<JSONObject>): List<String> {
+    /**
+     * Sets up the servers that need nothing more. Returns how to name the others, and for those
+     * already set up here under another id, the file's id to the one here.
+     */
+    private fun restoreServers(servers: List<JSONObject>): Pair<List<String>, Map<String, String>> {
         val toAdd = ArrayList<String>()
+        val renamed = HashMap<String, String>()
         for (o in servers) {
             val id = o.optString("id")
             val name = o.optString("name")
             val url = o.optString("url")
             val concealed = o.optString("concealedUrl")
             if (id.isEmpty() || (url.isEmpty() && concealed.isEmpty())) continue
-            val present = prefs.opdsServers.value.any {
-                it.id == id || (url.isNotEmpty() && it.url.trimEnd('/') == url.trimEnd('/')) ||
-                    (concealed.isNotEmpty() && PersonalUrls.conceal(it.url).trimEnd('/') == concealed.trimEnd('/'))
+            val present = prefs.opdsServers.value.firstOrNull { it.id == id } ?: prefs.opdsServers.value.firstOrNull {
+                (url.isNotEmpty() && it.url.trimEnd('/') == url.trimEnd('/')) ||
+                    (concealed.isNotEmpty() && PersonalUrls.concealedRoot(it.url) == concealed)
             }
-            if (present) continue
+            if (present != null) {
+                if (present.id != id) renamed[id] = present.id
+                continue
+            }
             val server = OpdsServer(id, name, url.ifEmpty { concealed }, idUrl = o.optString("idUrl"))
             if (url.isNotEmpty() && !o.optBoolean("signIn")) {
                 prefs.saveOpdsServer(server)
@@ -221,10 +238,10 @@ class Backup(
                 toAdd += if (url.isEmpty()) name else "$name ($url)"
             }
         }
-        return toAdd
+        return toAdd to renamed
     }
 
-    private fun restoreSettings(s: JSONObject) {
+    private fun restoreSettings(s: JSONObject, id: (String) -> String) {
         ReaderMode.entries.firstOrNull { it.name == s.optString("readerMode") }?.let(prefs::setReaderMode)
         AppTheme.entries.firstOrNull { it.name == s.optString("theme") }?.let(prefs::setTheme)
         fun flag(name: String, set: (Boolean) -> Unit) { if (s.has(name)) set(s.optBoolean(name)) }
@@ -234,7 +251,6 @@ class Backup(
         flag("reduceMotion", prefs::setReduceMotion)
         flag("checkNewChapters", prefs::setCheckNewChapters)
         flag("notifyNewChapters", prefs::setNotifyNewChapters)
-        fun id(raw: String) = LibrarySync.reveal(raw, raw, prefs)
         s.optJSONObject("seriesReaderModes")?.let { modes ->
             val default = prefs.readerMode.value
             for (key in modes.keys()) {

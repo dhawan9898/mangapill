@@ -83,7 +83,7 @@ class AppPrefs(context: Context) {
     fun reconnected(server: OpdsServer): OpdsServer {
         val inUse = _opdsServers.value.map { it.id }.toSet()
         // A server restored from a backup whose address held a key is remembered with the key concealed.
-        val concealed = PersonalUrls.conceal(server.url).trimEnd('/')
+        val concealed = PersonalUrls.concealedRoot(server.url)
         val before = OpdsServer.listFromJson(sp.getString(KEY_OPDS_REMOVED, null))
             .lastOrNull { it.id !in inUse && (it.url.trimEnd('/') == concealed || it.sameCatalog(server.url)) } ?: return server
         if (PersonalUrls.SERVER in before.url) return server.copy(id = before.id)

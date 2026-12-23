@@ -143,6 +143,34 @@ class BackupTest {
         fresh.close()
     }
 
+    @Test fun aServerAlreadySetUpUnderAnotherIdTakesTheFilesTitles() = runBlocking {
+        val open = "http://komga.example:25600/opds/v1.2/catalog"
+        prefs.saveOpdsServer(OpdsServer("o1", "Komga", open))
+        val chapter = "p:3:$open/pages/1?n={pageNumber}"
+        add(db, "opds-o1:s:$open/series/1", chapter, 5)
+        val file = Backup(db, prefs).export()
+
+        val (fresh, freshPrefs) = newPhone()
+        freshPrefs.saveOpdsServer(OpdsServer("o2", "Komga", open))
+        Backup(fresh, freshPrefs).restore(file)
+        val id = "opds-o2:s:$open/series/1"
+        assertEquals(listOf(id), fresh.historyDao().getAllHistory().map { it.mangaId })
+        assertEquals(listOf(id), fresh.bookmarkDao().getAllBookmarks().map { it.mangaId })
+        assertEquals(chapter, fresh.historyDao().getHistoryOnce(id)!!.chapterId)
+        assertEquals(listOf(id), fresh.historyDao().getAllChapterProgress().map { it.mangaId })
+        freshPrefs.removeOpdsServer("o2")
+        fresh.close()
+    }
+
+    @Test fun passwordsInAnAddressAreNotWritten() = runBlocking {
+        val url = "https://comics.example/opds?user=alice-user&pwd=hunter2pass"
+        prefs.saveOpdsServer(OpdsServer("q1", "Q", url))
+        add(db, "opds-q1:s:$url&series=3", "p:2:$url&page={pageNumber}", 5)
+        val file = Backup(db, prefs).export()
+        for (secret in listOf("hunter2pass", "alice-user")) assertFalse(secret, secret in file)
+        prefs.removeOpdsServer("q1")
+    }
+
     @Test fun otherFilesAreRefusedAndChangeNothing() = runBlocking {
         add(db, "mangapill:1", "c4", 1000)
         val backup = Backup(db, prefs)
