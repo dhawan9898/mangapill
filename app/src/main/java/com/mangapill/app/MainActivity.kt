@@ -74,6 +74,13 @@ class MainActivity : ComponentActivity() {
     }
 
 
+    /** The volume keys turn pages while the reader asks for them (Reader options). */
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean =
+        com.mangapill.app.ui.screens.reader.ReaderKeys.handle(event) || super.onKeyDown(keyCode, event)
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean =
+        com.mangapill.app.ui.screens.reader.ReaderKeys.handle(event) || super.onKeyUp(keyCode, event)
+
     /** A search asked for by a link (AniStream's "Read the manga"); consumed by the UI. */
     private val linkSearch = mutableStateOf<String?>(null)
     /** A chapter a link asked for (the home-screen widget). */
@@ -211,7 +218,9 @@ class MainActivity : ComponentActivity() {
                                 onBack = { navController.popBackStack() },
                                 onChapterSelect = { ch ->
                                     navController.navigateOnce(Routes.reader(src, id, ch.id, ch.chapterNumber))
-                                }
+                                },
+                                // The series now lives at another source: its page takes this one's place.
+                                onMoved = { moved -> replaceWith(navController, Routes.manga(moved.sourceId, moved.id)) }
                             )
                         }
 
@@ -251,6 +260,14 @@ class MainActivity : ComponentActivity() {
                 }
                 }
             }
+        }
+    }
+
+    /** Opens [route] in place of the current screen, so Back does not return to it. */
+    private fun replaceWith(nav: NavHostController, route: String) {
+        val currentId = nav.currentDestination?.id
+        nav.navigate(route) {
+            if (currentId != null) popUpTo(currentId) { inclusive = true }
         }
     }
 

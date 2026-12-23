@@ -298,7 +298,7 @@ private fun highlight(text: String, query: String): AnnotatedString = buildAnnot
 // ---- Dashboard rows -----------------------------------------------------------------------------
 
 @Composable
-fun ContinueReadingRow(entries: List<HistoryEntry>, onContinue: (HistoryEntry) -> Unit) {
+fun ContinueReadingRow(entries: List<HistoryEntry>, onContinue: (HistoryEntry) -> Unit, onRead: (HistoryEntry) -> Unit) {
     Column {
         SectionHeader("Continue reading", subtitle = "Pick up right where you left off")
         LazyRow(
@@ -306,15 +306,15 @@ fun ContinueReadingRow(entries: List<HistoryEntry>, onContinue: (HistoryEntry) -
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(entries, key = { it.manga.key }) { e -> ContinueReadingCard(e) { onContinue(e) } }
+            items(entries, key = { it.manga.key }) { e -> ContinueReadingCard(e, { onContinue(e) }, { onRead(e) }) }
         }
     }
 }
 
 @Composable
-private fun ContinueReadingCard(entry: HistoryEntry, onClick: () -> Unit) {
+private fun ContinueReadingCard(entry: HistoryEntry, onClick: () -> Unit, onRead: () -> Unit) {
     val fraction = (entry.progress / 100f).coerceIn(0f, 1f)
-    LiquidGlassCard(Modifier.width(272.dp), cornerRadius = 20.dp, onClick = onClick) {
+    LiquidGlassCard(Modifier.width(300.dp), cornerRadius = 20.dp, onClick = onClick) {
         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(62.dp).height(90.dp).clip(RoundedCornerShape(12.dp))) {
                 MangaCover(entry.manga, Modifier.fillMaxSize())
@@ -330,7 +330,14 @@ private fun ContinueReadingCard(entry: HistoryEntry, onClick: () -> Unit) {
                 Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(TrackOff)) {
                     Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().clip(CircleShape).background(BrandGradient))
                 }
-                Text("${(fraction * 100).toInt()}% · Continue", color = TextMuted, fontSize = 11.sp)
+                Text("${(fraction * 100).toInt()}% read", color = TextMuted, fontSize = 11.sp)
+            }
+            // Straight into the chapter; the rest of the card opens the series.
+            Box(
+                Modifier.size(48.dp).clip(CircleShape).background(BrandGradient).clickable(onClick = onRead),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = "Continue reading ${entry.manga.title}", tint = Color.White)
             }
         }
     }

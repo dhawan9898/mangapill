@@ -20,6 +20,12 @@ import androidx.test.core.app.ApplicationProvider
 import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.local.MangaEntity
 import com.mangapill.app.data.model.Chapter
+import com.mangapill.app.data.model.ReaderMode
+import com.mangapill.app.ui.screens.reader.PageFit
+import com.mangapill.app.ui.screens.reader.ReaderKeys
+import com.mangapill.app.ui.screens.reader.ReaderPrefs
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import kotlinx.coroutines.flow.first
 import com.mangapill.app.data.model.ReadingHistory
 import com.mangapill.app.data.opds.OpdsServer
 import com.mangapill.app.data.prefs.AppPrefs
@@ -84,7 +90,13 @@ class ReadingScreensTest {
         runBlocking { db.mangaDao().insertManga(MangaEntity("$source:$manga", "Iron Tide", "", "", "A saved synopsis", "ONGOING", 7f, "Action", source, 0f)) }
     }
 
-    @After fun stop() { answer.countDown(); http.shutdown(); db.close() }
+    @After fun stop() {
+        answer.countDown()
+        http.shutdown()
+        db.close()
+        ReaderPrefs.get(ctx).apply { setContinuous(true); setVolumeKeys(false); setPageFit(PageFit.SCREEN) }
+        prefs.setReaderMode(ReaderMode.WEBTOON)
+    }
 
     private fun read(n: Int, page: Int, percent: Float) = runBlocking {
         repo.saveReadingHistory(source, ReadingHistory(manga, chapterId(n), n.toFloat(), page, percent))
@@ -96,9 +108,9 @@ class ReadingScreensTest {
         }
     }
 
-    private fun reader(n: Int) = rule.setContent {
+    private fun reader(n: Int, onOpen: (Chapter) -> Unit = {}) = rule.setContent {
         MangapillTheme(theme = AppTheme.DARK, clearGlass = false) {
-            DualModeReaderScreen(source, manga, chapterId(n), n.toFloat(), repo, {}, {})
+            DualModeReaderScreen(source, manga, chapterId(n), n.toFloat(), repo, {}, onOpen)
         }
     }
 
@@ -162,7 +174,73 @@ class ReadingScreensTest {
         assertEquals(0, rule.onAllNodesWithText("You're all caught up").fetchSemanticsNodes().size)
         feedFails = false
         rule.onNodeWithText("Try again").performClick()
+        // The list is back, and the next chapter is added under this one.
+        waitFor("End of chapter 12")
+    }
+
+    @Test fun readingOnIntoTheNextChapterSavesBothAndRetitlesTheReader() {
+        reader(12)
+        waitFor("Iron Tide")
+        waitFor("Page 1 / 3")
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        waitFor("End of chapter 12")
+        // Items 0 to 2 are chapter 12's pages, 3 the heading, 4 the first page of chapter 13.
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
+        waitFor("Chapter 13")
+        rule.waitUntil(5_000) { runBlocking { repo.getReadingHistoryOnce(source, manga)?.chapterNumber == 13f } }
+        val read = runBlocking { repo.seriesProgress(source, manga).first() }
+        assertEquals(true, read.chapters.first { it.chapterNumber == 12f }.finished)
+    }
+
+    @Test fun continuousReadingCanBeSwitchedOff() {
+        ReaderPrefs.get(ctx).setContinuous(false)
+        reader(12)
+        waitFor("Page 1 / 3")
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(3)
         waitFor("Next: Chapter 13  ›")
+    }
+
+    @Test fun chapterListInTheReaderOpensTheChosenChapter() {
+        var opened: Chapter? = null
+        reader(12) { opened = it }
+        waitFor("Page 1 / 3")
+        rule.onNodeWithContentDescription("Chapter list").performClick()
+        waitFor("Reading now")
+        rule.onNodeWithText("Chapter 14 · Book 14").performClick()
+        rule.runOnIdle { assertEquals(14f, opened?.chapterNumber) }
+    }
+
+    @Test fun volumeKeysTurnPagesOnlyWhenAskedFor() {
+        ReaderPrefs.get(ctx).setVolumeKeys(true)
+        prefs.setReaderMode(ReaderMode.MANGA_HORIZONTAL)
+        reader(12)
+        waitFor("Page 1 / 3")
+        val down = android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_VOLUME_DOWN)
+        rule.runOnIdle { assertEquals(true, ReaderKeys.handle(down)) }
+        waitFor("Page 2 / 3")
+        rule.onNodeWithContentDescription("Reader options").performClick()
+        rule.runOnIdle { assertEquals("A panel is open", false, ReaderKeys.handle(down)) }
+    }
+
+    @Test fun readerOptionsOfferPageFitInPagedModeOnly() {
+        prefs.setReaderMode(ReaderMode.MANGA_RTL)
+        reader(12)
+        waitFor("Page 1 / 3")
+        rule.onNodeWithContentDescription("Reader options").performClick()
+        rule.onNodeWithText("Fit width").performClick()
+        rule.runOnIdle { assertEquals(PageFit.WIDTH, ReaderPrefs.get(ctx).pageFit.value) }
+        assertEquals(0, rule.onAllNodesWithText("Carry on into the next chapter").fetchSemanticsNodes().size)
+    }
+
+    @Test fun aChapterIsMarkedReadFromItsMenu() {
+        details()
+        waitFor("Start reading")
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(3)
+        rule.onAllNodesWithContentDescription("Chapter options")[0].performClick()
+        rule.onNodeWithText("Mark read up to here").performClick()
+        rule.waitUntil(5_000) {
+            runBlocking { repo.seriesProgress(source, manga).first().chapters.size == CHAPTERS }
+        }
     }
 
     private companion object { const val CHAPTERS = 30 }

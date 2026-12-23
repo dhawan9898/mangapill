@@ -117,6 +117,15 @@ interface HistoryDao {
     @Query("SELECT * FROM read_marks WHERE mangaId = :mangaId")
     fun getReadMark(mangaId: String): Flow<ReadMarkEntity?>
 
+    @Query("SELECT * FROM read_marks WHERE mangaId = :mangaId")
+    suspend fun getReadMarkOnce(mangaId: String): ReadMarkEntity?
+
+    @Query("DELETE FROM chapter_progress WHERE mangaId = :mangaId AND chapterId IN (:chapterIds)")
+    suspend fun deleteChapterRows(mangaId: String, chapterIds: List<String>)
+
+    @Query("SELECT * FROM chapter_progress WHERE mangaId = :mangaId")
+    suspend fun getChapterRows(mangaId: String): List<ChapterProgressEntity>
+
     /** The furthest chapter opened in each series. */
     @Query("SELECT mangaId, MAX(chapterNumber) AS chapterNumber FROM chapter_progress GROUP BY mangaId")
     suspend fun getFurthestChapters(): List<FurthestChapter>
