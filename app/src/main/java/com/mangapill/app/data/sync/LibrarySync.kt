@@ -8,6 +8,7 @@ import com.mangapill.app.data.local.MangaEntity
 import com.mangapill.app.data.local.ReadingHistoryEntity
 import com.mangapill.app.data.opds.PersonalUrls
 import com.mangapill.app.data.prefs.AppPrefs
+import com.mangapill.app.data.repository.arriveAt
 import com.mangapill.app.data.model.ReaderMode
 import com.mangapill.app.ui.theme.AppTheme
 import com.mangapill.app.data.scraper.BaseScraper
@@ -45,10 +46,12 @@ object LibrarySync {
         client: OkHttpClient = BaseScraper.sharedClient, onApplied: () -> Unit = {}
     ): CloudSync {
         val store = SealedStore(context.getSharedPreferences("mangapill_cloud", Context.MODE_PRIVATE), setOf(CloudSync.SESSION))
+        // The library as the sync last read it, to tell what changed here since.
+        var seen: Map<String, Any?>? = null
         return CloudSync(
             url, publicKey, "mangapill", collections, store, client,
-            read = { restoreIds(db, prefs); read(db, prefs) },
-            write = { write(db, prefs, it); onApplied() },
+            read = { restoreIds(db, prefs); read(db, prefs).also { seen = it } },
+            write = { write(db, prefs, it, seen); onApplied() },
             upgrade = ::upgrade,
             optional = setOf(CATEGORIES)
         )
@@ -121,7 +124,9 @@ object LibrarySync {
      * Rows whose ids are still concealed although their server is set up here: another device synced
      * them before this one was updated, or the server was added again. Gives them their real ids.
      */
-    internal suspend fun restoreIds(db: AppDatabase, prefs: AppPrefs) {
+    internal suspend fun restoreIds(db: AppDatabase, prefs: AppPrefs) = db.withTransaction { restoreIdsNow(db, prefs) }
+
+    private suspend fun restoreIdsNow(db: AppDatabase, prefs: AppPrefs) {
         val history = db.historyDao().getAllHistory()
         val bookmarks = db.bookmarkDao().getAllBookmarks()
         // Per-chapter progress is only concealed when it came from a backup file.
@@ -130,53 +135,65 @@ object LibrarySync {
         if (history.none { PersonalUrls.SERVER in it.mangaId || PersonalUrls.SERVER in it.chapterId } &&
             bookmarks.none { PersonalUrls.SERVER in it.mangaId } && progress.isEmpty() && marks.isEmpty()
         ) return
-        db.withTransaction {
-            // Before the history rows: replacing one of those forgets the progress under its old id.
-            for (p in progress) {
-                val row = p.copy(mangaId = reveal(p.mangaId, p.mangaId, prefs), chapterId = reveal(p.chapterId, p.mangaId, prefs))
-                if (row == p) continue
-                val there = db.historyDao().getChapterProgressOnce(row.mangaId, row.chapterId)
-                if (there == null || there.lastReadAt < row.lastReadAt) db.historyDao().upsertChapterProgress(row)
-                db.historyDao().deleteOneChapter(p.mangaId, p.chapterId)
+        // Before the history rows: replacing one of those forgets the progress under its old id.
+        for (p in progress) {
+            val row = p.copy(mangaId = reveal(p.mangaId, p.mangaId, prefs), chapterId = reveal(p.chapterId, p.mangaId, prefs))
+            if (row == p) continue
+            val there = db.historyDao().getChapterProgressOnce(row.mangaId, row.chapterId)
+            val newer = if (there == null || there.lastReadAt < row.lastReadAt) row else there
+            db.historyDao().upsertChapterProgress(newer.copy(finished = row.finished || there?.finished == true))
+            db.historyDao().deleteOneChapter(p.mangaId, p.chapterId)
+        }
+        for (m in marks) {
+            val id = reveal(m.mangaId, m.mangaId, prefs)
+            if (id == m.mangaId) continue
+            val there = db.historyDao().getReadMarkOnce(id)?.readBelow ?: 0f
+            db.historyDao().upsertReadMark(m.copy(mangaId = id, readBelow = maxOf(m.readBelow, there)))
+            db.historyDao().deleteReadMark(m.mangaId)
+        }
+        suspend fun title(old: String, new: String) {
+            if (old == new || db.mangaDao().getMangaById(new) != null) return
+            db.mangaDao().getMangaById(old)?.let { db.mangaDao().insertManga(it.copy(id = new, slug = new.substringAfter(':'))) }
+        }
+        val stamps = history.associate { it.mangaId to it.lastReadAt }
+        for (h in history) {
+            val row = h.copy(mangaId = reveal(h.mangaId, h.mangaId, prefs), chapterId = reveal(h.chapterId, h.mangaId, prefs))
+            if (row == h) continue
+            title(h.mangaId, row.mangaId)
+            if (row.mangaId != h.mangaId) {
+                db.historyDao().deletePlace(h.mangaId)
+                if ((stamps[row.mangaId] ?: Long.MIN_VALUE) >= row.lastReadAt) continue
             }
-            for (m in marks) {
-                val id = reveal(m.mangaId, m.mangaId, prefs)
-                if (id == m.mangaId) continue
-                db.historyDao().upsertReadMark(m.copy(mangaId = id))
-                db.historyDao().deleteReadMark(m.mangaId)
-            }
-            suspend fun title(old: String, new: String) {
-                if (old == new || db.mangaDao().getMangaById(new) != null) return
-                db.mangaDao().getMangaById(old)?.let { db.mangaDao().insertManga(it.copy(id = new, slug = new.substringAfter(':'))) }
-            }
-            val stamps = history.associate { it.mangaId to it.lastReadAt }
-            for (h in history) {
-                val row = h.copy(mangaId = reveal(h.mangaId, h.mangaId, prefs), chapterId = reveal(h.chapterId, h.mangaId, prefs))
-                if (row == h) continue
-                title(h.mangaId, row.mangaId)
-                if (row.mangaId != h.mangaId) {
-                    db.historyDao().deletePlace(h.mangaId)
-                    if ((stamps[row.mangaId] ?: Long.MIN_VALUE) >= row.lastReadAt) continue
-                }
-                db.historyDao().upsertHistory(row)
-            }
-            for (b in bookmarks) {
-                val id = reveal(b.mangaId, b.mangaId, prefs)
-                if (id == b.mangaId) continue
-                title(b.mangaId, id)
-                db.bookmarkDao().deleteBookmark(b.mangaId)
-                db.bookmarkDao().upsertBookmark(b.copy(mangaId = id))
-            }
+            db.historyDao().upsertHistory(row)
+        }
+        for (b in bookmarks) {
+            val id = reveal(b.mangaId, b.mangaId, prefs)
+            if (id == b.mangaId) continue
+            title(b.mangaId, id)
+            db.bookmarkDao().deleteBookmark(b.mangaId)
+            // Saved again here in the meantime: the newer choice of category stays.
+            val there = bookmarks.firstOrNull { it.mangaId == id }
+            if (there == null || there.updatedAt < b.updatedAt) db.bookmarkDao().upsertBookmark(b.copy(mangaId = id))
         }
     }
 
     private fun JSONObject.copy(): JSONObject = JSONObject().also { out -> for (k in keys()) out.put(k, opt(k)) }
 
-    internal suspend fun write(db: AppDatabase, prefs: AppPrefs, state: Map<String, Any?>) {
-        val incoming = (state["history"] as? JSONArray).objects().mapNotNull { it.toHistory() }
-        val saved = (state["bookmarks"] as? JSONArray).objects().mapNotNull { it.toBookmark() }
+    /**
+     * Makes the library here what [state] says. [seen] is the library [state] was worked out from: a
+     * page turned or a title saved since then is merged in, never overwritten or taken for removed.
+     */
+    internal suspend fun write(db: AppDatabase, prefs: AppPrefs, state: Map<String, Any?>, seen: Map<String, Any?>? = null) {
         val syncedTitles = state["titles"] as? JSONObject
         db.withTransaction {
+            val now = if (seen == null) null else read(db, prefs)
+            fun current(kind: String): List<JSONObject> {
+                val value = state[kind]
+                val changed = now != null && CloudMerge.canonical(now[kind]) != CloudMerge.canonical(seen?.get(kind))
+                return ((if (changed) CloudMerge.merge(collections.getValue(kind), seen?.get(kind), now?.get(kind), value) else value) as? JSONArray).objects()
+            }
+            val incoming = current("history").mapNotNull { it.toHistory() }
+            val saved = current("bookmarks").mapNotNull { it.toBookmark() }
             // Titles first: history and My List are shown through them. Ones already here are kept
             // as they are (they may be fresher than the synced copy).
             val here = db.historyDao().getAllHistory()
@@ -190,7 +207,7 @@ object LibrarySync {
                 val chapter = chapters[id]?.takeIf { concealId(it, id) == h.chapterId } ?: reveal(h.chapterId, id, prefs)
                 h.copy(mangaId = id, chapterId = chapter)
             }
-            val categories = (state[CATEGORIES] as? JSONArray).objects().associateBy { localId(it.optString("mangaId")) }
+            val categories = current(CATEGORIES).associateBy { localId(it.optString("mangaId")) }
             val bookmarks = saved.map { row ->
                 val id = localId(row.mangaId)
                 // One from before the title was saved (removed and saved again since) no longer applies.
@@ -208,7 +225,8 @@ object LibrarySync {
 
             val keepHistory = history.map { it.mangaId }.toSet()
             db.historyDao().getAllHistory().filter { it.mangaId !in keepHistory }.forEach { db.historyDao().deleteHistory(it.mangaId) }
-            db.historyDao().upsertHistories(history)
+            val places = here.associateBy { it.mangaId }
+            history.filter { it != places[it.mangaId] }.forEach { db.historyDao().arriveAt(it) }
 
             val keepBookmarks = bookmarks.map { it.mangaId }.toSet()
             db.bookmarkDao().getAllBookmarks().filter { it.mangaId !in keepBookmarks }.forEach { db.bookmarkDao().deleteBookmark(it.mangaId) }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import android.os.Bundle
 import androidx.lifecycle.withResumed
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.Spring
@@ -30,7 +31,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -48,7 +48,7 @@ import com.mangapill.app.ui.screens.search.SearchScreen
 import com.mangapill.app.data.repository.HistoryEntry
 import com.mangapill.app.ui.navigation.navigateToTab
 import com.mangapill.app.ui.screens.home.HomeScreen
-import com.mangapill.app.ui.screens.home.HomeState
+import com.mangapill.app.ui.screens.home.HomeViewModel
 import com.mangapill.app.ui.screens.library.LibraryScreen
 import com.mangapill.app.ui.screens.reader.DualModeReaderScreen
 import com.mangapill.app.ui.screens.settings.SettingsScreen
@@ -63,6 +63,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 
 class MainActivity : ComponentActivity() {
+    private val home: HomeViewModel by viewModels()
+
     // Back in front: pick up what other devices did. Leaving: send what was read here.
     override fun onStart() {
         super.onStart()
@@ -119,9 +121,9 @@ class MainActivity : ComponentActivity() {
             val onReader = currentEntry?.destination?.route == Routes.READER
             // The reader is a black page in every theme, so its system bar icons must be light.
             MangapillTheme(theme = theme, clearGlass = clearGlass, darkPage = onReader) {
-                val scope = rememberCoroutineScope()
-                // Lives above the NavHost so query, filters and scroll position survive navigation.
-                val homeState = remember { HomeState(repository, scope) }
+                // Lives above the NavHost, in a ViewModel, so query, filters and scroll position survive
+                // navigation and Android recreating the activity.
+                val homeState = home.state
 
                 val openManga: (Manga) -> Unit = { m -> navController.navigateOnce(Routes.manga(m.sourceId, m.id)) }
                 val readChapter: (Manga, Chapter) -> Unit = { m, ch ->

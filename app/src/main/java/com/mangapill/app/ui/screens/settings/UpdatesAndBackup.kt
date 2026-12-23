@@ -34,6 +34,7 @@ import java.io.IOException
 import java.io.InputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -75,7 +76,8 @@ internal fun BackupSettings(repository: MangaRepository) {
     val backup = remember { Backup(AppDatabase.getInstance(context), repository.prefs, DownloadSettings.get(context), ReaderPrefs.get(context)) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    var pending by remember { mutableStateOf<String?>(null) }
+    /** A file that was read, and how many saved titles and history entries it holds. */
+    var pending by remember { mutableStateOf<Pair<String, Pair<Int, Int>>?>(null) }
     var restored by remember { mutableStateOf<RestoreResult?>(null) }
 
     // A failure is shown here, in words; nothing of it may close the app.
@@ -101,8 +103,8 @@ internal fun BackupSettings(repository: MangaRepository) {
 
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
         if (uri != null) run("The backup could not be written.") {
-            val text = backup.export()
             withContext(Dispatchers.IO) {
+                val text = backup.export()
                 // "wt": a file chosen again is replaced, not partly overwritten.
                 val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("No stream")
                 out.use { it.write(text.toByteArray()) }
@@ -112,12 +114,11 @@ internal fun BackupSettings(repository: MangaRepository) {
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) run("The file could not be read.") {
-            val text = withContext(Dispatchers.IO) {
+            pending = withContext(Dispatchers.IO) {
                 val stream = context.contentResolver.openInputStream(uri) ?: throw IOException("No stream")
-                stream.use { readLimited(it) }
+                val text = stream.use { readLimited(it) }
+                text to backup.summary(text)
             }
-            backup.summary(text)
-            pending = text
         }
     }
 
@@ -145,8 +146,8 @@ internal fun BackupSettings(repository: MangaRepository) {
         )
     }
 
-    pending?.let { text ->
-        val (saved, history) = remember(text) { backup.summary(text) }
+    pending?.let { (text, counts) ->
+        val (saved, history) = counts
         ConfirmDialog(
             title = "Restore this backup?",
             message = "It holds $saved saved titles and $history titles in history. They are added to what is on this phone, and its settings are applied.",
@@ -154,10 +155,15 @@ internal fun BackupSettings(repository: MangaRepository) {
             onConfirm = {
                 pending = null
                 run("The backup could not be restored.") {
-                    restored = backup.restore(text)
+                    // Seen through even when the screen goes: the library must not come back without its settings.
+                    val result = withContext(NonCancellable + Dispatchers.IO) {
+                        backup.restore(text).also {
+                            repository.onLibraryChanged?.invoke()
+                            repository.onHistoryChanged?.invoke()
+                        }
+                    }
+                    restored = result
                     message = "Backup restored."
-                    repository.onLibraryChanged?.invoke()
-                    repository.onHistoryChanged?.invoke()
                 }
             },
             onDismiss = { pending = null },

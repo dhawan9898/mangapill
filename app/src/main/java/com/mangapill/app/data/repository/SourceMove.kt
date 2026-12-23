@@ -76,7 +76,9 @@ suspend fun MangaRepository.moveSeries(from: Manga, to: Manga, chapters: List<Ch
                 if (bookmarks.getBookmarkOnce(to.key) == null) bookmarks.upsertBookmark(saved.copy(mangaId = to.key))
                 bookmarks.deleteBookmark(from.key)
             }
-            leaveBehind(from.key)
+            // Out of History, but its ticks stay: the new source may not list every chapter, and moving
+            // back must not find them gone.
+            history.deletePlace(from.key)
         }
         carryReaderSettings(from.key, to.key)
         onLibraryChanged?.invoke()
@@ -93,16 +95,19 @@ suspend fun MangaRepository.moveSeries(from: Manga, to: Manga, chapters: List<Ch
 /** Inside a transaction: writes [oldKey]'s progress under [newKey], on top of anything already there. */
 private suspend fun MangaRepository.moveProgress(oldKey: String, newKey: String, chapters: List<Chapter>) {
     val dao = db.historyDao()
+    // Either side may rest on its place alone: say what that stands for before the two are joined.
+    dao.settlePlace(oldKey)
+    dao.settlePlace(newKey)
     val place = dao.getHistoryOnce(oldKey)
     val rows = dao.getChapterRows(oldKey)
-    // Read before progress was kept per chapter, or on another device: what came before the place.
-    val readBelow = dao.getReadMarkOnce(oldKey)?.readBelow ?: place?.chapterNumber?.takeIf { rows.isEmpty() }
+    val readBelow = dao.getReadMarkOnce(oldKey)?.readBelow
 
     val there = dao.getChapterRows(newKey).associateBy { it.chapterId }
     for (row in rows) {
         val chapter = ChapterMirror.sameChapter(chapters, row.chapterNumber) ?: continue
         val old = there[chapter.id]
-        if (old?.finished == true) continue
+        // The same chapter read further at the new source already: that stays.
+        if (old != null && (old.finished || !row.finished && old.lastReadAt > row.lastReadAt)) continue
         dao.upsertChapterProgress(
             ChapterProgressEntity(
                 newKey, chapter.id, chapter.chapterNumber, row.lastReadPage, row.scrollPercentage, row.finished,
@@ -119,26 +124,6 @@ private suspend fun MangaRepository.moveProgress(oldKey: String, newKey: String,
     if (current != null && current.chapterNumber > place.chapterNumber) return
     // Stamped now: the move is the newest thing known, or an older synced entry would win it back.
     dao.upsertHistory(movedPlace(place, newKey, chapters).copy(lastReadAt = System.currentTimeMillis()))
-}
-
-/**
- * Inside a transaction: takes [key] out of History but keeps its ticks. The new source may not list
- * every chapter, and moving back must not find them gone.
- */
-private suspend fun MangaRepository.leaveBehind(key: String) {
-    val dao = db.historyDao()
-    val place = dao.getHistoryOnce(key) ?: return
-    if (dao.getChapterRows(key).isEmpty() && dao.getReadMarkOnce(key) == null) {
-        // The ticks rested on the place alone.
-        dao.upsertReadMark(ReadMarkEntity(key, place.chapterNumber))
-        dao.upsertChapterProgress(
-            ChapterProgressEntity(
-                key, place.chapterId, place.chapterNumber, place.lastReadPage, place.scrollPercentage,
-                place.scrollPercentage >= FINISHED_PERCENT, place.lastReadAt
-            )
-        )
-    }
-    dao.deletePlace(key)
 }
 
 /**

@@ -8,7 +8,6 @@ import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.local.BookmarkEntity
 import com.mangapill.app.data.local.ChapterProgressEntity
 import com.mangapill.app.data.local.MangaEntity
-import com.mangapill.app.data.local.ReadMarkEntity
 import com.mangapill.app.data.local.ReadingHistoryEntity
 import com.mangapill.app.data.model.BookmarkStatus
 import com.mangapill.app.data.model.Chapter
@@ -708,10 +707,7 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
                 val place = dao.getHistoryOnce(k)
                 // Read before progress was kept per chapter, or on another device: what came before
                 // that place counts as read, as it always did.
-                if (place != null && dao.countChapterProgress(k) == 0 && dao.getReadMarkOnce(k) == null) {
-                    dao.upsertReadMark(ReadMarkEntity(k, place.chapterNumber))
-                    dao.upsertChapterProgress(place.toChapterProgress())
-                }
+                dao.settlePlace(k)
                 val atEnd = history.scrollPercentage >= FINISHED_PERCENT
                 val before = dao.getChapterProgressOnce(k, history.chapterId)
                 val row = ReadingHistoryEntity(
@@ -830,16 +826,6 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
         chapterNumber = chapterNumber,
         lastReadPage = lastReadPage,
         scrollPercentage = scrollPercentage,
-        lastReadAt = lastReadAt
-    )
-
-    private fun ReadingHistoryEntity.toChapterProgress() = ChapterProgressEntity(
-        mangaId = mangaId,
-        chapterId = chapterId,
-        chapterNumber = chapterNumber,
-        lastReadPage = lastReadPage,
-        scrollPercentage = scrollPercentage,
-        finished = scrollPercentage >= FINISHED_PERCENT,
         lastReadAt = lastReadAt
     )
 

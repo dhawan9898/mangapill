@@ -266,6 +266,7 @@ private val FullSpan: androidx.compose.foundation.lazy.grid.LazyGridItemSpanScop
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SearchResults(state: HomeState, columns: Int, onOpen: (Manga) -> Unit, onPeek: (Manga) -> Unit) {
+    LaunchedEffect(state.results.size, state.searchPending) { state.restoreResultsPosition() }
     LazyVerticalGrid(
         state = state.resultsGrid,
         columns = GridCells.Fixed(columns),
