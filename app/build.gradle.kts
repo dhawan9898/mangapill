@@ -2,6 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.ksp)
+    alias(libs.plugins.detekt)
 }
 
 // The release key is not in the repository. CI restores it from repository secrets and passes it
@@ -68,11 +69,37 @@ android {
     testOptions {
         // android.* calls that are not mocked return defaults instead of throwing.
         unitTests.isReturnDefaultValues = true
+        // Robolectric tests (src/testDebug) need the merged resources.
+        unitTests.isIncludeAndroidResources = true
+    }
+    lint {
+        // Dependabot already proposes upgrades; new releases must not change what CI reports.
+        disable += setOf("GradleDependency")
     }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+// Static analysis. The baseline holds what existed when detekt was added, so only new findings fail.
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(rootProject.file("config/detekt/detekt.yml"))
+    baseline = rootProject.file("config/detekt/baseline.xml")
+    source.setFrom("src/main/java", "src/test/java", "src/testDebug/java")
+}
+
+tasks.withType<Test>().configureEach {
+    // Robolectric downloads Android itself from Maven Central; MAVEN_REPO_URL points it at a mirror.
+    System.getenv("MAVEN_REPO_URL")?.let { systemProperty("robolectric.dependency.repo.url", it) }
+    // ScreenshotsTest only runs when SCREENSHOTS=1, and needs more memory than the other tests.
+    inputs.property("screenshots", System.getenv("SCREENSHOTS") ?: "")
+    if (System.getenv("SCREENSHOTS") == "1") {
+        systemProperty("roborazzi.test.record", "true")
+        systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+        maxHeapSize = "3g"
     }
 }
 
@@ -115,4 +142,11 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // Android's org.json is a stub in unit tests; the real library stands in for it.
     testImplementation("org.json:json:20240303")
+    // Android and Compose tests on the JVM, no emulator needed.
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.roborazzi)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
