@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
@@ -69,6 +70,8 @@ import com.mangapill.app.data.model.Manga
 import com.mangapill.app.data.model.MangaStatus
 import com.mangapill.app.data.repository.MangaRepository
 import com.mangapill.app.ui.components.MangaCover
+import com.mangapill.app.ui.components.DownloadAllButton
+import com.mangapill.app.ui.components.rememberNotificationAsk
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
@@ -343,17 +346,7 @@ fun MangaDetailsScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 // Saves every chapter listed below (all of them, or the ones the filter shows).
                                 if (downloads != null && visibleChapters.isNotEmpty()) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { visibleChapters.forEach { repository.downloadChapter(sourceId, mangaId, it, chapters) } }
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Default.Download, contentDescription = null, tint = PurpleAccent, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Download all", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    }
+                                    DownloadAllButton(repository, sourceId, mangaId, visibleChapters, chapters, filtered = chapterFilter.isNotBlank())
                                 }
                                 Row(
                                     modifier = Modifier
@@ -587,16 +580,18 @@ private fun ChapterRow(
 /** Download / progress (tap to stop) / downloaded (tap to remove) / failed (tap to try again). */
 @Composable
 private fun DownloadControl(state: DownloadState?, onDownload: () -> Unit, onRemove: (DownloadState) -> Unit) {
+    val askNotifications = rememberNotificationAsk()
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable { if (state == null || state is DownloadState.Failed) onDownload() else onRemove(state) }
+            .clickable { if (state == null || state is DownloadState.Failed) { askNotifications(); onDownload() } else onRemove(state) }
             .minimumInteractiveComponentSize()
             .padding(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         when (state) {
             null -> Icon(Icons.Default.Download, contentDescription = "Download chapter", tint = TextSecondary, modifier = Modifier.size(20.dp))
+            is DownloadState.Queued -> Icon(Icons.Default.Schedule, contentDescription = "Waiting to download. Tap to cancel", tint = TextSecondary, modifier = Modifier.size(20.dp))
             is DownloadState.Running -> {
                 if (state.total > 0) {
                     Text("${state.done}/${state.total}", fontSize = 11.sp, color = TextSecondary)

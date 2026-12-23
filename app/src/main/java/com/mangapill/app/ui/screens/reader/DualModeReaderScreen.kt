@@ -219,6 +219,8 @@ private fun ReaderContent(
         // start early enough for the next one to be ready.
         val startAt = minOf(pages.size - 3, kotlin.math.ceil(pages.size * 0.8).toInt())
         if (nextPrefetched || pages.isEmpty() || currentPage < startAt) return@LaunchedEffect
+        // Not on mobile data unless the reader asked for it (Library > Downloads).
+        if (!com.mangapill.app.data.download.DownloadSettings.get(context).mayPrefetch()) return@LaunchedEffect
         nextPrefetched = true
         val nextPages = runCatching { repository.loadChapter(sourceId, mangaId, next.id, next.chapterNumber).pages }.getOrNull() ?: return@LaunchedEffect
         val loader = context.imageLoader

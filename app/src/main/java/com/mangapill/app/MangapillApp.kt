@@ -7,6 +7,8 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.mangapill.app.data.CrashLog
 import com.mangapill.app.data.download.ChapterDownloads
+import com.mangapill.app.data.download.DownloadSettings
+import com.mangapill.app.data.download.DownloadWorker
 import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.prefs.AppPrefs
 import com.mangapill.app.data.repository.MangaRepository
@@ -20,7 +22,16 @@ class MangapillApp : Application(), ImageLoaderFactory {
     /** Single repository for the process so caches survive activity recreation. */
     val repository: MangaRepository by lazy {
         // Downloads live in filesDir, not the cache: clearing the image cache must not remove them.
-        MangaRepository(AppDatabase.getInstance(this), AppPrefs(this), ChapterDownloads(filesDir.resolve("downloads")))
+        val settings = DownloadSettings.get(this)
+        lateinit var downloads: ChapterDownloads
+        downloads = ChapterDownloads(
+            filesDir.resolve("downloads"),
+            // A fresh request with nothing running starts over, so it does not wait behind a back-off.
+            onQueued = { asked -> DownloadWorker.schedule(this, settings, replace = asked && !downloads.isRunning(), keep = !asked) },
+            online = settings::isOnline,
+            allowed = settings::mayDownload
+        )
+        MangaRepository(AppDatabase.getInstance(this), AppPrefs(this), downloads)
     }
 
     /** The user's account: syncs reading progress, My List and settings between devices. */
@@ -34,6 +45,8 @@ class MangapillApp : Application(), ImageLoaderFactory {
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
         CrashLog.install(filesDir, version)
         startErrorReporting(version)
+        // Built now, not on first use: a saved download queue carries on as soon as the app starts.
+        repository
         repository.onHistoryChanged = { ContinueReadingWidget.refresh(this) }
         refreshWidgetOnLeaving()
         val connectivity = getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager

@@ -2,6 +2,8 @@ package com.mangapill.app.data.repository
 
 import androidx.room.withTransaction
 import com.mangapill.app.data.download.ChapterDownloads
+import com.mangapill.app.data.download.DownloadRequest
+import com.mangapill.app.data.download.DownloadedTitle
 import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.local.BookmarkEntity
 import com.mangapill.app.data.local.ChapterProgressEntity
@@ -26,6 +28,8 @@ import com.mangapill.app.data.scraper.SourceRegistry
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -435,10 +439,28 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         }
 
     /** Saves a chapter for offline reading (see [ChapterDownloads]); progress shows up in `downloads.states`. */
-    fun downloadChapter(sourceId: String, mangaId: String, chapter: Chapter, chapters: List<Chapter>) {
-        downloads?.download(sourceId, mangaId, chapter, chapters) {
+    fun downloadChapter(sourceId: String, mangaId: String, chapter: Chapter, chapters: List<Chapter>) =
+        downloadChapters(sourceId, mangaId, listOf(chapter), chapters)
+
+    fun downloadChapters(sourceId: String, mangaId: String, wanted: List<Chapter>, chapters: List<Chapter>) {
+        downloads?.downloadAll(sourceId, mangaId, wanted.map { DownloadRequest(it) }, chapters)
+    }
+
+    init {
+        // Also how a queue saved before the app was closed finds its pages again.
+        downloads?.loader = { sourceId, mangaId, chapter ->
             loadChapter(sourceId, mangaId, chapter.id, chapter.chapterNumber).pages
         }
+    }
+
+    /** The downloaded and queued titles with what is known about each. */
+    suspend fun downloadedTitles(): List<Pair<DownloadedTitle, Manga?>> = withContext(Dispatchers.IO) {
+        val downloads = downloads ?: return@withContext emptyList()
+        val known = db.mangaDao().getRecentManga(Int.MAX_VALUE).associateBy { it.id }
+        val sourceIds = SourceRegistry.all.map { it.sourceId }
+        downloads.titles(known.keys, sourceIds)
+            .map { title -> title to known["${title.sourceId}:${title.mangaId}"]?.toManga() }
+            .sortedBy { it.second?.title?.lowercase() ?: "\uFFFF" }
     }
 
     /** Title (sourceId:mangaId) -> where its chapters were last found on another source. */
