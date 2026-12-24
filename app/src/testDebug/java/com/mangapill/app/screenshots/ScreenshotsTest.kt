@@ -118,6 +118,36 @@ class ScreenshotsTest {
         step("10-library-mylist") { tap("My List") }
         step("11-library-clear-confirm") { tap("History"); settle(); tapDesc("Clear history") }
     }
+    private fun seedUpdates() = runBlocking {
+        val db = AppDatabase.getInstance(app)
+        val now = System.currentTimeMillis()
+        listOf(1, 4, 7).forEachIndexed { n, i -> db.updatesDao().upsert(SeriesUpdateEntity("mangapill:$i", 30f + n, n + 1, now - n * 7_200_000L, now)) }
+        app.repository.prefs.updatesCheckedAt = now - 3_600_000L
+        db.bookmarkDao().upsertBookmark(BookmarkEntity("mangapill:8", "COMPLETED", now - 8))
+    }
+
+    private fun updatesTour(prefix: String) {
+        seed(); seedUpdates(); launch(); tap("Library"); settle()
+        step("$prefix-updates") { tap("Updates") }
+        step("$prefix-mylist") { tap("My List") }
+        step("$prefix-category") { rule.onAllNodesWithText("Lantern Keeper", substring = true).onFirst().performTouchInput { longClick(durationMillis = 900) } }
+    }
+
+    private fun settingsTour(prefix: String) {
+        seed(); launch(); tap("Settings"); settle()
+        step("$prefix-new-chapters") { rule.onNodeWithText("Check for new chapters").performScrollTo() }
+        step("$prefix-backup") { rule.onNodeWithText("Clear search history").performScrollTo() }
+    }
+
+    @Test fun savedDetails() {
+        seed(); launch(); tap("Library"); settle(); tap("Lantern Keeper"); settle(9000); shot("54-saved-details")
+        step("55-saved-details-category") { rule.onNodeWithText("In My List", substring = true).performClick() }
+    }
+    @Test fun updates() = updatesTour("50")
+    @Test fun updatesSettings() = settingsTour("51")
+    @Test @Config(qualifiers = "w320dp-h568dp-port-xhdpi", fontScale = 1.3f) fun smallUpdates() = updatesTour("52")
+    @Test fun lightUpdates() { app.repository.prefs.setTheme(AppTheme.LIGHT); updatesTour("53") }
+
     @Test fun libraryEmpty() { seed(history = false); launch(); tap("Library"); settle(); shot("12-library-empty") }
     @Test fun details() {
         seed(); launch(); tap("Library"); settle(); tap("Lantern Keeper"); settle(12000); shot("13-details")

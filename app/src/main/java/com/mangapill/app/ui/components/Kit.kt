@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -271,6 +272,10 @@ fun SegmentedControl(
                 .background(SelectFill)
                 .border(1.dp, SelectBorder, RoundedCornerShape(12.dp))
         )
+        // Four or more on a narrow phone: the text stops growing with the font size and the count
+        // badges go, so that every name stays whole.
+        val narrow = options.size > 3 && segment < 88.dp
+        val labelSize = if (narrow) with(LocalDensity.current) { minOf(13.sp.toDp(), 11.5.dp).toSp() } else 13.sp
         Row(Modifier.fillMaxWidth().fillMaxHeight()) {
             options.forEachIndexed { i, label ->
                 val selected = i == selectedIndex
@@ -297,12 +302,12 @@ fun SegmentedControl(
                     Text(
                         label,
                         color = color,
-                        fontSize = 13.sp,
+                        fontSize = labelSize,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    counts.getOrNull(i)?.takeIf { it > 0 }?.let { n ->
+                    counts.getOrNull(i)?.takeIf { it > 0 && !narrow }?.let { n ->
                         Spacer(Modifier.width(6.dp))
                         Text(
                             if (n > 99) "99+" else "$n",

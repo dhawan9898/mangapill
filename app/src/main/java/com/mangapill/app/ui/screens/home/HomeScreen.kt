@@ -83,8 +83,12 @@ fun HomeScreen(
 ) {
     LaunchedEffect(Unit) { state.start() }
 
-    val history by remember { repository.historyEntries() }.collectAsState(initial = emptyList())
-    val favorites by remember { repository.bookmarkedManga() }.collectAsState(initial = emptyList())
+    val savedHistory by remember { repository.historyEntries() }.collectAsState(initial = null)
+    val savedFavorites by remember { repository.bookmarkedManga() }.collectAsState(initial = null)
+    val history = savedHistory.orEmpty()
+    val favorites = savedFavorites.orEmpty()
+    val ownRowsLoaded = savedHistory != null && savedFavorites != null
+    LaunchedEffect(ownRowsLoaded) { if (ownRowsLoaded) state.ownRowsShown() }
     LaunchedEffect(history.firstOrNull()?.manga?.key) { state.refreshRecommendations(history.firstOrNull()?.manga?.key) }
     LaunchedEffect(history.firstOrNull()?.chapterId) { if (history.isNotEmpty()) state.refreshNewChapters() }
     val savedKeys = remember(favorites) { favorites.map { it.key }.toSet() }
@@ -149,7 +153,7 @@ fun HomeScreen(
 
     // Clipped: the idle refresh bubble waits above the top edge, which offline is the notice's strip.
     Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(pull.nestedScrollConnection)) {
-    LazyColumn(
+    if (ownRowsLoaded || !state.waitForOwnRows) LazyColumn(
         state = state.homeList,
         contentPadding = PaddingValues(bottom = bottomContentPadding()),
         verticalArrangement = Arrangement.spacedBy(26.dp),
@@ -208,7 +212,7 @@ fun HomeScreen(
 
         if (history.isNotEmpty()) {
             item(key = "continue") {
-                Box(Modifier.padding(horizontal = 16.dp)) { ContinueReadingRow(history.take(10), onContinue) }
+                Box(Modifier.padding(horizontal = 16.dp)) { ContinueReadingRow(history.take(10), onContinue) { readNow(it.manga) } }
             }
         }
 
@@ -255,7 +259,7 @@ fun HomeScreen(
         state.because?.let { rec ->
             // "Not interested" titles leave the rail at once.
             val items = rec.items.filter { it.key !in notInterested }
-            if (items.size >= 4) item(key = "because") {
+            if (items.size >= MIN_BECAUSE) item(key = "because") {
                 PosterRail("Because you read ${rec.seed.title}", items, onMangaSelect, { peek = it }, "More ${rec.genre} picked for you")
             }
         }

@@ -28,9 +28,16 @@ class ScreenFixesTest {
     @Test
     fun oneLetterAsksForMoreInsteadOfSayingNoMatches() {
         rule.setContent {
-            MangapillTheme { SuggestionsPanel("z", emptyList(), false, false, emptyList(), {}, {}, {}, {}) }
+            MangapillTheme { SuggestionsPanel("z", emptyList(), false, false, false, emptyList(), {}, {}, {}, {}) }
         }
         rule.onNodeWithText("Type at least 2 letters to search").assertIsDisplayed()
         rule.onNodeWithText("No matches", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun aFailedSearchDoesNotClaimThereAreNoMatches() {
+        rule.setContent {
+            MangapillTheme { SuggestionsPanel("lantern", emptyList(), false, true, true, emptyList(), {}, {}, {}, {}) }
+        }
+        rule.onNodeWithText("Couldn't search. Check your connection and try again.").assertExists()
     }
 }

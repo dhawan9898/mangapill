@@ -25,6 +25,8 @@ class FakeCloud : Interceptor {
     var onUpload: (() -> Unit)? = null
     var onRefresh: (() -> Unit)? = null
     var expiresIn = 3600
+    /** A kind of row the server's rules do not allow. */
+    var refusedKind: String? = null
     private var refresh = ""
     private var logins = 0
     private var writes = 0
@@ -81,6 +83,9 @@ class FakeCloud : Interceptor {
             }
             path == "/rest/v1/user_data" -> {
                 val posted = JSONArray(body)
+                if ((0 until posted.length()).any { posted.getJSONObject(it).getString("kind") == refusedKind }) {
+                    return answer(403, """{"message":"new row violates row-level security policy"}""")
+                }
                 val ignore = request.header("Prefer").orEmpty().contains("ignore-duplicates")
                 val added = (0 until posted.length()).map { posted.getJSONObject(it) }
                     .filter { !ignore || (user to it.getString("kind")) !in rows }

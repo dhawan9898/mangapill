@@ -13,9 +13,10 @@ import androidx.room.TypeConverters
         ReadingHistoryEntity::class,
         BookmarkEntity::class,
         ChapterProgressEntity::class,
-        ReadMarkEntity::class
+        ReadMarkEntity::class,
+        SeriesUpdateEntity::class
     ],
-    version = 2,
+    version = 3,
     // Schemas are written to app/schemas (committed): a table change must come with a Migration
     // written against them, or everyone's library and history is wiped by the fallback below.
     exportSchema = true
@@ -26,6 +27,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun mangaDao(): MangaDao
     abstract fun historyDao(): HistoryDao
     abstract fun bookmarkDao(): BookmarkDao
+    abstract fun updatesDao(): UpdatesDao
 
     companion object {
         /**
@@ -33,7 +35,7 @@ abstract class AppDatabase : RoomDatabase() {
          * version the app cannot open its database after the update; MigrationCoverageTest fails
          * the build before that can ship.
          */
-        val MIGRATIONS: Array<androidx.room.migration.Migration> = arrayOf(MIGRATION_1_2)
+        val MIGRATIONS: Array<androidx.room.migration.Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
 
         @Volatile
         private var INSTANCE: AppDatabase? = null

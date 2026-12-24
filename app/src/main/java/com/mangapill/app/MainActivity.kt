@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import android.os.Bundle
 import androidx.lifecycle.withResumed
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.Spring
@@ -30,7 +31,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -47,7 +48,7 @@ import com.mangapill.app.ui.screens.search.SearchScreen
 import com.mangapill.app.data.repository.HistoryEntry
 import com.mangapill.app.ui.navigation.navigateToTab
 import com.mangapill.app.ui.screens.home.HomeScreen
-import com.mangapill.app.ui.screens.home.HomeState
+import com.mangapill.app.ui.screens.home.HomeViewModel
 import com.mangapill.app.ui.screens.library.LibraryScreen
 import com.mangapill.app.ui.screens.reader.DualModeReaderScreen
 import com.mangapill.app.ui.screens.settings.SettingsScreen
@@ -62,6 +63,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 
 class MainActivity : ComponentActivity() {
+    private val home: HomeViewModel by viewModels()
+
     // Back in front: pick up what other devices did. Leaving: send what was read here.
     override fun onStart() {
         super.onStart()
@@ -74,16 +77,27 @@ class MainActivity : ComponentActivity() {
     }
 
 
+    /** The volume keys turn pages while the reader asks for them (Reader options). */
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean =
+        com.mangapill.app.ui.screens.reader.ReaderKeys.handle(event) || super.onKeyDown(keyCode, event)
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean =
+        com.mangapill.app.ui.screens.reader.ReaderKeys.handle(event) || super.onKeyUp(keyCode, event)
+
     /** A search asked for by a link (AniStream's "Read the manga"); consumed by the UI. */
     private val linkSearch = mutableStateOf<String?>(null)
     /** A chapter a link asked for (the home-screen widget). */
     private val linkReader = mutableStateOf<String?>(null)
+
+    /** The new-chapter notification asked for the Updates list; consumed by the library. */
+    private val linkUpdates = mutableStateOf(false)
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         CrossApp.searchFrom(intent)?.let { linkSearch.value = it }
         CrossApp.readerFrom(intent)?.let { linkReader.value = it }
+        if (CrossApp.isUpdates(intent)) linkUpdates.value = true
     }
 
     @OptIn(ExperimentalLayoutApi::class)
@@ -93,6 +107,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             CrossApp.searchFrom(intent)?.let { linkSearch.value = it }
             CrossApp.readerFrom(intent)?.let { linkReader.value = it }
+            if (CrossApp.isUpdates(intent)) linkUpdates.value = true
         }
 
         val repository = (application as MangapillApp).repository
@@ -106,9 +121,9 @@ class MainActivity : ComponentActivity() {
             val onReader = currentEntry?.destination?.route == Routes.READER
             // The reader is a black page in every theme, so its system bar icons must be light.
             MangapillTheme(theme = theme, clearGlass = clearGlass, darkPage = onReader) {
-                val scope = rememberCoroutineScope()
-                // Lives above the NavHost so query, filters and scroll position survive navigation.
-                val homeState = remember { HomeState(repository, scope) }
+                // Lives above the NavHost, in a ViewModel, so query, filters and scroll position survive
+                // navigation and Android recreating the activity.
+                val homeState = home.state
 
                 val openManga: (Manga) -> Unit = { m -> navController.navigateOnce(Routes.manga(m.sourceId, m.id)) }
                 val readChapter: (Manga, Chapter) -> Unit = { m, ch ->
@@ -134,6 +149,18 @@ class MainActivity : ComponentActivity() {
                     val route = pendingReader ?: return@LaunchedEffect
                     linkReader.value = null
                     navController.whenReady { navigate(route) }
+                }
+
+                val pendingUpdates by linkUpdates
+                LaunchedEffect(pendingUpdates) {
+                    if (!pendingUpdates) return@LaunchedEffect
+                    // The library itself, not whatever was last open on top of it.
+                    navController.whenReady {
+                        navigate(NavigationDestination.LIBRARY.route) {
+                            popUpTo(graph.findStartDestination().id)
+                            launchSingleTop = true
+                        }
+                    }
                 }
 
                 // First launch with no history: which genres does the reader like? (Asked once.)
@@ -211,7 +238,9 @@ class MainActivity : ComponentActivity() {
                                 onBack = { navController.popBackStack() },
                                 onChapterSelect = { ch ->
                                     navController.navigateOnce(Routes.reader(src, id, ch.id, ch.chapterNumber))
-                                }
+                                },
+                                // The series now lives at another source: its page takes this one's place.
+                                onMoved = { moved -> replaceWith(navController, Routes.manga(moved.sourceId, moved.id)) }
                             )
                         }
 
@@ -240,7 +269,15 @@ class MainActivity : ComponentActivity() {
                         }
 
                         composable(NavigationDestination.LIBRARY.route) {
-                            LibraryScreen(repository = repository, onMangaSelect = openManga, onContinue = continueReading, onBrowse = { navController.navigateToTab(NavigationDestination.HOME) }, onReadChapter = readChapter)
+                            LibraryScreen(
+                                repository = repository,
+                                onMangaSelect = openManga,
+                                onContinue = continueReading,
+                                onBrowse = { navController.navigateToTab(NavigationDestination.HOME) },
+                                onReadChapter = readChapter,
+                                showUpdates = linkUpdates.value,
+                                onUpdatesShown = { linkUpdates.value = false }
+                            )
                         }
 
                         composable(NavigationDestination.SETTINGS.route) {
@@ -251,6 +288,14 @@ class MainActivity : ComponentActivity() {
                 }
                 }
             }
+        }
+    }
+
+    /** Opens [route] in place of the current screen, so Back does not return to it. */
+    private fun replaceWith(nav: NavHostController, route: String) {
+        val currentId = nav.currentDestination?.id
+        nav.navigate(route) {
+            if (currentId != null) popUpTo(currentId) { inclusive = true }
         }
     }
 

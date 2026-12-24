@@ -8,7 +8,6 @@ import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.local.BookmarkEntity
 import com.mangapill.app.data.local.ChapterProgressEntity
 import com.mangapill.app.data.local.MangaEntity
-import com.mangapill.app.data.local.ReadMarkEntity
 import com.mangapill.app.data.local.ReadingHistoryEntity
 import com.mangapill.app.data.model.BookmarkStatus
 import com.mangapill.app.data.model.Chapter
@@ -58,6 +57,12 @@ data class HistoryEntry(
     val lastReadAt: Long
 )
 
+/** A saved title and its category. */
+data class LibraryEntry(val manga: Manga, val status: BookmarkStatus)
+
+/** A followed series with [count] new chapters, the newest numbered [latest]. */
+data class SeriesUpdate(val manga: Manga, val count: Int, val latest: Float, val foundAt: Long)
+
 /** Results merged from several sources, emitted every time one more source answers. */
 data class SourceResults(
     val items: List<Manga>,
@@ -71,7 +76,7 @@ data class SourceResults(
 
 data class Recommendation(val seed: Manga, val genre: String, val items: List<Manga>)
 
-class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val downloads: ChapterDownloads? = null) {
+class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val downloads: ChapterDownloads? = null) {
 
     /** Built-in sources plus the user's OPDS servers; re-read after servers are added or removed. */
     val sources: List<SourceInfo>
@@ -296,7 +301,9 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         val furthest = db.historyDao().getFurthestChapters().associate { it.mangaId to it.chapterNumber }
         val readUpTo = rows.associate { it.manga.id to maxOf(it.chapterNumber, furthest[it.manga.id] ?: 0f) }
         val library = db.bookmarkDao().getBookmarkedMangas().first().map { it.toManga() }
-        val followed = dedupeSeries((rows.map { it.manga.toManga() } + library).distinctBy { it.key }, { it }, { 0L }).filter { it.key in readUpTo }.take(limit)
+        val dropped = db.bookmarkDao().getAllBookmarks().filter { it.status == BookmarkStatus.DROPPED.name }.map { it.mangaId }.toSet()
+        val followed = dedupeSeries((rows.map { it.manga.toManga() } + library).distinctBy { it.key }, { it }, { 0L })
+            .filter { it.key in readUpTo && it.key !in dropped }.take(limit)
         val marks = prefs.chapterMarks().toMutableMap()
         val found = ArrayList<Pair<Manga, Int>>()
         for (m in followed) {
@@ -398,7 +405,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         resumeTarget(getChapterList(sourceId, mangaId), seriesProgress(sourceId, mangaId).first())?.chapter
 
     /** The chapters a source itself lists (no fallback), for looking a title up elsewhere. */
-    private suspend fun ownChapterList(sourceId: String, mangaId: String): List<Chapter> =
+    internal suspend fun ownChapterList(sourceId: String, mangaId: String): List<Chapter> =
         cached("own-chapters:$sourceId:$mangaId", 10 * 60_000L) { scraper(sourceId).getChapterList(mangaId) }
 
     private suspend fun mirrorChapterList(sourceId: String, mangaId: String): List<Chapter>? {
@@ -581,6 +588,9 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         null
     }
 
+    /** The other sources a series can be moved to (see SourceMove.kt). */
+    internal fun moveTargets(sourceId: String): List<BaseScraper> = mirrorCandidates(exclude = sourceId)
+
     /** Sources that serve pages: the enabled ones first, then the stable built-ins that are switched off. */
     private fun mirrorCandidates(exclude: String): List<BaseScraper> {
         val enabled = enabledScrapers()
@@ -600,7 +610,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
      * Saves titles for offline use. A list entry often carries only a name and a cover: what is
      * already known about the title (synopsis, genres, rating...) is kept where the new copy has nothing.
      */
-    private suspend fun store(mangas: List<Manga>) = db.withTransaction {
+    internal suspend fun store(mangas: List<Manga>) = db.withTransaction {
         val known = mangas.map { it.key }.distinct().chunked(500).flatMap { db.mangaDao().getMangasByIds(it) }.associateBy { it.id }
         db.mangaDao().insertMangas(mangas.map { it.toEntity().completedBy(known[it.key]) })
     }
@@ -697,10 +707,7 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
                 val place = dao.getHistoryOnce(k)
                 // Read before progress was kept per chapter, or on another device: what came before
                 // that place counts as read, as it always did.
-                if (place != null && dao.countChapterProgress(k) == 0) {
-                    dao.upsertReadMark(ReadMarkEntity(k, place.chapterNumber))
-                    dao.upsertChapterProgress(place.toChapterProgress())
-                }
+                dao.settlePlace(k)
                 val atEnd = history.scrollPercentage >= FINISHED_PERCENT
                 val before = dao.getChapterProgressOnce(k, history.chapterId)
                 val row = ReadingHistoryEntity(
@@ -757,6 +764,39 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
     fun isBookmarked(sourceId: String, mangaId: String): Flow<Boolean> =
         db.bookmarkDao().getBookmark(key(sourceId, mangaId)).map { it != null }
 
+    /** The category a saved title is in; null when it is not saved. */
+    fun bookmarkStatus(sourceId: String, mangaId: String): Flow<BookmarkStatus?> =
+        db.bookmarkDao().getBookmark(key(sourceId, mangaId)).map { row -> row?.let { BookmarkStatus.of(it.status) } }
+
+    /** Moves a saved title to another category, on every copy the list shows as this one entry. */
+    suspend fun setBookmarkStatus(manga: Manga, status: BookmarkStatus) = quietly {
+        val dao = db.bookmarkDao()
+        db.withTransaction {
+            copiesOf(manga, dao.getBookmarkedMangas().first()).forEach { id ->
+                val saved = dao.getBookmarkOnce(id) ?: return@forEach
+                // Later than the change it replaces, even if that came from a device whose clock is ahead.
+                val at = maxOf(System.currentTimeMillis(), maxOf(saved.updatedAt, saved.addedAt) + 1)
+                dao.upsertBookmark(saved.copy(status = status.name, updatedAt = at))
+            }
+        }
+    }
+
+    /** My List with each title's category, in the order and de-duplication of [bookmarkedManga]. */
+    fun library(): Flow<List<LibraryEntry>> = db.bookmarkDao().getSavedRows().map { rows ->
+        val ranked = rows.map { LibraryEntry(it.manga.toManga(), BookmarkStatus.of(it.category)) }
+        dedupeSeries(ranked.withIndex().toList(), { it.value.manga }, { (ranked.size - it.index).toLong() }).map { it.value }
+    }
+
+    /** Followed series with chapters not read yet (see SeriesUpdates), newest find first. */
+    fun newChapterUpdates(): Flow<List<SeriesUpdate>> = db.updatesDao().getPending().map { rows ->
+        rows.map { row ->
+            val unread = kotlin.math.ceil((row.latest - row.readUpTo).toDouble()).toInt().coerceAtLeast(1)
+            SeriesUpdate(row.manga.toManga(), minOf(row.newCount, unread), row.latest, row.foundAt)
+        }
+    }
+
+    suspend fun dismissUpdate(manga: Manga) = db.updatesDao().dismiss(manga.key)
+
     suspend fun toggleBookmark(manga: Manga) = quietly {
         val dao = db.bookmarkDao()
         val k = manga.key
@@ -786,16 +826,6 @@ class MangaRepository(private val db: AppDatabase, val prefs: AppPrefs, val down
         chapterNumber = chapterNumber,
         lastReadPage = lastReadPage,
         scrollPercentage = scrollPercentage,
-        lastReadAt = lastReadAt
-    )
-
-    private fun ReadingHistoryEntity.toChapterProgress() = ChapterProgressEntity(
-        mangaId = mangaId,
-        chapterId = chapterId,
-        chapterNumber = chapterNumber,
-        lastReadPage = lastReadPage,
-        scrollPercentage = scrollPercentage,
-        finished = scrollPercentage >= FINISHED_PERCENT,
         lastReadAt = lastReadAt
     )
 
