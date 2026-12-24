@@ -50,9 +50,11 @@ jobs:
           path: app/build/reports/
           if-no-files-found: ignore
 
-      - name: Build debug APK (PR check)
+      # The shrunk (R8) release build is built here too, unsigned, so a shrinking error shows on the
+      # pull request and not first while publishing.
+      - name: Build debug and release APKs (PR check)
         if: github.ref != 'refs/heads/main' || github.event_name == 'pull_request'
-        run: ./gradlew assembleDebug --stacktrace
+        run: ./gradlew assembleDebug assembleRelease --stacktrace
 
   # ---- Merges to main: signed, versioned release ----------------------------------------------
   release:
