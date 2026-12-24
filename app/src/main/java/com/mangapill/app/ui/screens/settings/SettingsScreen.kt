@@ -41,6 +41,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -129,7 +130,15 @@ fun SettingsScreen(repository: MangaRepository) {
     var updateStatus by remember { mutableStateOf<String?>(null) }
 
     val scroll = rememberScrollState()
-    LaunchedEffect(updateInfo?.version) { if (updateInfo != null) scroll.scrollTo(0) }
+    // Once per release: coming back to Settings keeps the place.
+    var broughtUp by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(updateInfo?.version) {
+        val version = updateInfo?.version ?: return@LaunchedEffect
+        if (version != broughtUp) {
+            broughtUp = version
+            scroll.scrollTo(0)
+        }
+    }
 
     // Centred and capped on tablets and in landscape, instead of rows stretched edge to edge.
     Column(Modifier.fillMaxSize().statusBarsPadding().wrapContentWidth().widthIn(max = 640.dp)) {

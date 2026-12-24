@@ -8,6 +8,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.material.icons.filled.SwapHoriz
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -536,6 +538,8 @@ private fun ReaderContent(
             else -> {
                 // Pages found to be wider than tall: each is a spread already and stands alone.
                 var wide by remember(servedChapterId) { mutableStateOf(emptySet<Int>()) }
+                // Found but not yet regrouped for: pages move only while the pager is at rest.
+                var foundWide by remember(servedChapterId) { mutableStateOf(emptySet<Int>()) }
                 val shown = remember(pages.size, wide, sideBySide, coverAlone) {
                     if (sideBySide) spreads(pages.size, wide, coverAlone) else pages.indices.map { it..it }
                 }
@@ -547,8 +551,17 @@ private fun ReaderContent(
                 // The page being read (an index; pages.size on the end card). It outlives a regrouping (a wide
                 // page, the screen turned), which changes what each pager position holds.
                 var anchor by remember(pagerState) { mutableIntStateOf((currentPage - 1).coerceIn(0, pages.lastIndex)) }
+                // Regrouping under a finger or a page turn would lose the turn.
+                LaunchedEffect(pagerState, servedChapterId) {
+                    snapshotFlow { if (pagerState.isScrollInProgress) null else foundWide }.collect { if (it != null) wide = it }
+                }
                 LaunchedEffect(pagerState, shown) {
-                    pagerState.scrollToPage(if (anchor > pages.lastIndex) shown.size else spreadOf(shown, anchor))
+                    try {
+                        pagerState.scrollToPage(if (anchor > pages.lastIndex) shown.size else spreadOf(shown, anchor))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        // A finger took the pager first: progress must still be followed below.
+                        currentCoroutineContext().ensureActive()
+                    }
                     snapshotFlow { pagerState.currentPage }.distinctUntilChanged().collect {
                         val spread = shown[it.coerceAtMost(shown.lastIndex)]
                         if (it >= shown.size) anchor = pages.size else if (anchor !in spread) anchor = spread.first
@@ -587,7 +600,7 @@ private fun ReaderContent(
                     if (spread == null) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { ChapterEndCard(nextChapter, chaptersState, onOpenChapter, onRetry = { chaptersTick++ }) }
                     } else if (sideBySide) {
-                        SpreadPage(spread.map { pages[it] }, rtl, onWide = { page -> wide = wide + pages.indexOf(page) }, onRetry = { refreshPages(servedChapterId) })
+                        SpreadPage(spread.map { pages[it] }, rtl, onWide = { page -> foundWide = foundWide + pages.indexOf(page) }, onRetry = { refreshPages(servedChapterId) })
                     } else {
                         PagedPage(pages[spread.first], pageFit, rtl, { if (it == null) scrollers.remove(i) else scrollers[i] = it }, onRetry = { refreshPages(servedChapterId) })
                     }
