@@ -15,6 +15,9 @@ interface MangaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMangas(mangas: List<MangaEntity>)
 
+    @Query("DELETE FROM mangas WHERE id = :mangaId")
+    suspend fun deleteManga(mangaId: String)
+
     @Query("SELECT * FROM mangas WHERE id = :mangaId")
     suspend fun getMangaById(mangaId: String): MangaEntity?
 

@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextOverflow
+import com.mangapill.app.data.scraper.LocalScraper
 import com.mangapill.app.data.repository.findChapter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -638,7 +639,8 @@ private fun ReaderContent(
                         Text(it, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Text(
-                        text = "Chapter ${formatChapterNumber(servedNumber)}" + segment?.servedBy?.let { " · from $it" }.orEmpty(),
+                        // Imported books are volumes and chapters named by their files, so their own label is shown.
+                        text = (segment?.chapter?.title?.takeIf { sourceId == LocalScraper.ID } ?: "Chapter ${formatChapterNumber(servedNumber)}") + segment?.servedBy?.let { " · from $it" }.orEmpty(),
                         color = if (title == null) TextPrimary else TextMuted,
                         fontSize = 12.sp,
                         maxLines = 1,

@@ -9,6 +9,7 @@ import com.mangapill.app.data.CrashLog
 import com.mangapill.app.data.download.ChapterDownloads
 import com.mangapill.app.data.download.DownloadSettings
 import com.mangapill.app.data.download.DownloadWorker
+import com.mangapill.app.data.imports.LocalLibrary
 import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.prefs.AppPrefs
 import com.mangapill.app.data.repository.MangaRepository
@@ -35,7 +36,8 @@ class MangapillApp : Application(), ImageLoaderFactory {
             online = settings::isOnline,
             allowed = settings::mayDownload
         )
-        MangaRepository(AppDatabase.getInstance(this), AppPrefs(this), downloads)
+        val db = AppDatabase.getInstance(this)
+        MangaRepository(db, AppPrefs(this), downloads, LocalLibrary(filesDir.resolve("imported"), db))
     }
 
     /** Newer releases of the app itself. */
@@ -64,6 +66,7 @@ class MangapillApp : Application(), ImageLoaderFactory {
         val connectivity = getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
         repository.isOnline = { runCatching { connectivity == null || connectivity.activeNetwork != null }.getOrDefault(true) }
         com.mangapill.app.data.appScope("cleanup").launch { repository.removeOldTitles() }
+        com.mangapill.app.data.appScope("imported").launch { repository.local?.reconcile() }
         com.mangapill.app.data.appScope("updates").launch {
             repository.prefs.checkNewChapters.collect { UpdateCheckWorker.schedule(this@MangapillApp, it) }
         }

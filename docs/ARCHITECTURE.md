@@ -108,6 +108,15 @@ specs, and it copies none of OpenComic's code.
 * Servers are added in Settings (validated with a test request, removed again if it fails) and enabled
   automatically. Cleartext HTTP is allowed so LAN servers such as `http://192.168.1.10:25600` work.
 
+## Imported files (the reader's own comics)
+
+CBZ and ZIP files are imported under Library → On device (`data/imports`). Pages are extracted to
+`filesDir/imported/books/<id>/`, numbered by the app (zip entry names are never used as paths), with limits on
+size and count. A book is built in `staging/` and moved into place in one step. Files of one series make one
+title of the `local` source. Its ids never leave the phone: sync, backups and error reports skip them.
+The import runs in an app-level scope, not a foreground service; if Android kills the app, the next start says
+which file was interrupted.
+
 ## Home
 
 Laid out like AniStream and CineStream: wordmark, Categories and Search; a billboard carousel; rails.

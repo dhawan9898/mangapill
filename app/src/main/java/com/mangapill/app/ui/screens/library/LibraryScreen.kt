@@ -117,6 +117,10 @@ fun LibraryScreen(
     }
     var confirmClear by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // Comic files of the reader's own: picked here, listed under "On device".
+    val local = repository.local
+    val importing = local?.status?.collectAsState()?.value
+    val importFiles = rememberFileImport(local) { tab = TAB_DEVICE }
 
     // Back on another list returns to History first, then leaves the tab.
     BackHandler(enabled = tab != 0) { tab = 0 }
@@ -124,6 +128,7 @@ fun LibraryScreen(
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().statusBarsPadding().readableWidth()) {
         ScreenHeader("My Library") {
+            if (local != null) ImportButton(importFiles)
             if (tab == TAB_HISTORY && !history.isNullOrEmpty()) {
                 IconButton(onClick = { confirmClear = true }) {
                     Icon(Icons.Default.DeleteSweep, contentDescription = "Clear history", tint = TextSecondary)
@@ -132,12 +137,15 @@ fun LibraryScreen(
         }
         // Four lists: only Updates carries a count, so that every name fits on a small phone.
         SegmentedControl(
-            options = listOf("History", "My List", "Updates", "Downloads"),
+            options = listOf("History", "My List", "Updates", "On device"),
             selectedIndex = tab,
             onSelect = { tab = it },
             counts = listOf(null, null, updates?.size ?: 0, null),
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
         )
+        if (local != null && importing != null) {
+            ImportBanner(importing, local::cancel, local::dismiss, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp))
+        }
         AnimatedContent(
             targetState = tab,
             transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(140)) },
@@ -157,7 +165,7 @@ fun LibraryScreen(
                     }
                 }, onMove = { manga, status -> scope.launch { repository.setBookmarkStatus(manga, status) } }, onBrowse = onBrowse)
                 TAB_UPDATES -> updates?.let { UpdatesTab(repository, it, onMangaSelect) }
-                else -> DownloadsTab(repository, onMangaSelect, onReadChapter, onBrowse)
+                else -> DownloadsTab(repository, onMangaSelect, onReadChapter, onBrowse, importFiles)
             }
         }
     }
@@ -186,7 +194,7 @@ private fun HistoryList(entries: List<HistoryEntry>, onContinue: (HistoryEntry) 
         StateMessage(
             icon = Icons.Default.History,
             title = "Nothing read yet",
-            message = "Chapters you open will appear here so you can pick up where you left off.",
+            message = "Chapters you open will appear here so you can pick up where you left off. Have your own comic files? Use Import files.",
             actionLabel = "Find something to read",
             onAction = onBrowse,
             actionIcon = null
@@ -250,6 +258,7 @@ private fun HistoryList(entries: List<HistoryEntry>, onContinue: (HistoryEntry) 
 private const val TAB_HISTORY = 0
 private const val TAB_MY_LIST = 1
 private const val TAB_UPDATES = 2
+private const val TAB_DEVICE = 3
 
 private enum class SavedSort(val label: String) { RECENT("Recently added"), TITLE("Title A to Z") }
 
@@ -265,7 +274,7 @@ private fun SavedGrid(
         StateMessage(
             icon = Icons.Default.BookmarkBorder,
             title = "Your list is empty",
-            message = "Tap the bookmark on any title to keep it here.",
+            message = "Tap the bookmark on any title to keep it here. Your own comic files are under On device.",
             actionLabel = "Browse manga",
             onAction = onBrowse,
             actionIcon = null

@@ -12,6 +12,7 @@ import com.mangapill.app.data.prefs.AppPrefs
 import com.mangapill.app.data.repository.arriveAt
 import com.mangapill.app.data.repository.settlePlace
 import com.mangapill.app.data.repository.toChapterProgress
+import com.mangapill.app.data.scraper.LocalScraper
 import com.mangapill.app.data.sync.LibrarySync
 import com.mangapill.app.data.sync.LibrarySync.toBookmark
 import com.mangapill.app.data.sync.LibrarySync.toHistory
@@ -35,7 +36,8 @@ data class RestoreResult(val saved: Int, val history: Int, val serversToAdd: Lis
  *
  * No password, user name or sign-in token is written. Titles of personal servers are identified by
  * address, which can hold a private key, so addresses are concealed as they are for sync
- * ([PersonalUrls]); a server whose address holds a key is listed by name only.
+ * ([PersonalUrls]); a server whose address holds a key is listed by name only. Imported files are left
+ * out, with their progress: the file cannot bring the books back.
  */
 class Backup(
     private val db: AppDatabase,
@@ -51,12 +53,12 @@ class Backup(
         val titles = ArrayList<JSONObject>()
         // One transaction: the file is the library as it was at one moment.
         db.withTransaction {
-            val h = db.historyDao().getAllHistory()
-            val b = db.bookmarkDao().getAllBookmarks()
+            val h = db.historyDao().getAllHistory().filterNot { LocalScraper.isLocalKey(it.mangaId) }
+            val b = db.bookmarkDao().getAllBookmarks().filterNot { LocalScraper.isLocalKey(it.mangaId) }
             h.forEach { history += it.toJson() }
             b.forEach { bookmarks += it.toJson() }
-            progress += db.historyDao().getAllChapterProgress()
-            marks += db.historyDao().getAllReadMarks()
+            progress += db.historyDao().getAllChapterProgress().filterNot { LocalScraper.isLocalKey(it.mangaId) }
+            marks += db.historyDao().getAllReadMarks().filterNot { LocalScraper.isLocalKey(it.mangaId) }
             (h.map { it.mangaId } + b.map { it.mangaId }).distinct().chunked(500)
                 .forEach { ids -> db.mangaDao().getMangasByIds(ids).forEach { titles += it.toJson() } }
         }
@@ -112,10 +114,11 @@ class Backup(
         .put("checkNewChapters", prefs.checkNewChapters.value)
         .put("notifyNewChapters", prefs.notifyNewChapters.value)
         .put("seriesReaderModes", JSONObject().also { out ->
-            prefs.seriesReaderModes.value.forEach { (key, mode) -> out.put(conceal(key, key), mode.name) }
+            prefs.seriesReaderModes.value.filterKeys { !LocalScraper.isLocalKey(it) }
+                .forEach { (key, mode) -> out.put(conceal(key, key), mode.name) }
         })
-        .put("oldestFirst", JSONArray(prefs.oldestFirstSeries().map { conceal(it, it) }))
-        .put("notInterested", JSONArray(prefs.notInterested.value.map { conceal(it, it) }))
+        .put("oldestFirst", JSONArray(prefs.oldestFirstSeries().filterNot(LocalScraper::isLocalKey).map { conceal(it, it) }))
+        .put("notInterested", JSONArray(prefs.notInterested.value.filterNot(LocalScraper::isLocalKey).map { conceal(it, it) }))
         .put("pickedGenres", JSONArray(prefs.pickedGenres.value))
         .apply {
             reader?.let {
@@ -167,13 +170,17 @@ class Backup(
                 .filter(PersonalUrls::isPersonal).associateBy(PersonalUrls::conceal)
             fun localId(raw: String) = here(raw).let { known[it] ?: LibrarySync.reveal(it, it, prefs) }
 
-            for (o in file.optJSONArray("titles").objects()) {
+            // A file never holds imported books, so rows naming one have nothing behind them.
+            fun rows(name: String, id: String = "mangaId") =
+                file.optJSONArray(name).objects().filterNot { LocalScraper.isLocalKey(it.optString(id)) }
+
+            for (o in rows("titles", "id")) {
                 val title = o.toManga() ?: continue
                 val id = localId(title.id)
                 if (db.mangaDao().getMangaById(id) != null) continue
                 db.mangaDao().insertManga(if (id == title.id) title else title.copy(id = id, slug = id.substringAfter(':')))
             }
-            for (o in file.optJSONArray("bookmarks").objects()) {
+            for (o in rows("bookmarks")) {
                 val row = o.toBookmark() ?: continue
                 val id = localId(row.mangaId)
                 val old = db.bookmarkDao().getBookmarkOnce(id)
@@ -184,10 +191,10 @@ class Backup(
             }
             // Series that only have a place here: what it stands for is written down before the file's
             // rows join it, or the ticks before it would go.
-            val detailed = (file.optJSONArray("chapterProgress").objects() + file.optJSONArray("readMarks").objects())
+            val detailed = (rows("chapterProgress") + rows("readMarks"))
                 .map { localId(it.optString("mangaId")) }.toSet()
             detailed.forEach { db.historyDao().settlePlace(it) }
-            for (o in file.optJSONArray("history").objects()) {
+            for (o in rows("history")) {
                 val row = o.toHistory() ?: continue
                 val id = localId(row.mangaId)
                 val place = row.copy(mangaId = id, chapterId = LibrarySync.reveal(here(row.chapterId), id, prefs))
@@ -203,7 +210,7 @@ class Backup(
                     if (db.historyDao().getChapterProgressOnce(id, place.chapterId) == null) db.historyDao().upsertChapterProgress(place.toChapterProgress())
                 }
             }
-            for (o in file.optJSONArray("chapterProgress").objects()) {
+            for (o in rows("chapterProgress")) {
                 val rawId = o.optString("mangaId")
                 val rawChapter = o.optString("chapterId")
                 if (rawId.isEmpty() || rawChapter.isEmpty()) continue
@@ -218,7 +225,7 @@ class Backup(
                 db.historyDao().upsertChapterProgress(keep.copy(finished = row.finished || old?.finished == true))
             }
             val marks = db.historyDao().getAllReadMarks().associate { it.mangaId to it.readBelow }
-            for (o in file.optJSONArray("readMarks").objects()) {
+            for (o in rows("readMarks")) {
                 val rawId = o.optString("mangaId")
                 if (rawId.isEmpty()) continue
                 val id = localId(rawId)

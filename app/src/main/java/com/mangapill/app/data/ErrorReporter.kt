@@ -1,6 +1,7 @@
 package com.mangapill.app.data
 
 import com.mangapill.app.data.opds.PersonalUrls
+import com.mangapill.app.data.scraper.LocalScraper
 import com.mangapill.app.data.sync.KeyValueStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -91,8 +92,11 @@ object ErrorReporter {
         if (queue.isNotEmpty()) schedule(3_000)
     }
 
-    /** Removes query strings, fragments, sign-ins and keys from every URL in a text; see [PersonalUrls.forReport]. */
-    fun scrubUrls(text: String): String = PersonalUrls.forReport(text, personalHosts)
+    /**
+     * Removes query strings, fragments, sign-ins and keys from every URL in a text (see
+     * [PersonalUrls.forReport]), and the ids of imported files.
+     */
+    fun scrubUrls(text: String): String = LocalScraper.PRIVATE_ID.replace(PersonalUrls.forReport(text, personalHosts), "[local]")
 
     /** Same error, same fingerprint: digits, ids and URLs are blurred so variants group together. */
     fun fingerprint(kind: String, message: String, stack: String?): String {

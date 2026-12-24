@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.mangapill.app.data.download.ChapterDownloads
 import com.mangapill.app.data.download.DownloadRequest
 import com.mangapill.app.data.download.DownloadedTitle
+import com.mangapill.app.data.imports.LocalLibrary
 import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.local.BookmarkEntity
 import com.mangapill.app.data.local.ChapterProgressEntity
@@ -21,6 +22,7 @@ import com.mangapill.app.data.model.SearchFilters
 import com.mangapill.app.data.model.SourceInfo
 import com.mangapill.app.data.prefs.AppPrefs
 import com.mangapill.app.data.scraper.BaseScraper
+import com.mangapill.app.data.scraper.LocalScraper
 import com.mangapill.app.data.scraper.MangaDexScraper
 import com.mangapill.app.data.scraper.ScraperException
 import com.mangapill.app.data.scraper.SourceRegistry
@@ -83,7 +85,13 @@ data class MorePages(val bySource: Map<String, List<Manga>>, val failures: List<
 
 data class Recommendation(val seed: Manga, val genre: String, val items: List<Manga>)
 
-class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val downloads: ChapterDownloads? = null) {
+class MangaRepository(
+    internal val db: AppDatabase,
+    val prefs: AppPrefs,
+    val downloads: ChapterDownloads? = null,
+    /** The comic files the reader imported. */
+    val local: LocalLibrary? = null
+) {
 
     /** Built-in sources plus the user's OPDS servers; re-read after servers are added or removed. */
     val sources: List<SourceInfo>
@@ -353,7 +361,7 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
         val library = db.bookmarkDao().getBookmarkedMangas().first().map { it.toManga() }
         val dropped = db.bookmarkDao().getAllBookmarks().filter { it.status == BookmarkStatus.DROPPED.name }.map { it.mangaId }.toSet()
         val followed = dedupeSeries((rows.map { it.manga.toManga() } + library).distinctBy { it.key }, { it }, { 0L })
-            .filter { it.key in readUpTo && it.key !in dropped }.take(limit)
+            .filter { it.key in readUpTo && it.key !in dropped && it.sourceId != LocalScraper.ID }.take(limit)
         val marks = prefs.chapterMarks().toMutableMap()
         val found = ArrayList<Pair<Manga, Int>>()
         for (m in followed) {
@@ -387,6 +395,8 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
     // --- Single-title operations ----------------------------------------------------------------
 
     suspend fun getMangaDetails(sourceId: String, mangaId: String): Manga {
+        // Imported files are read fresh each time: they change when the reader adds or deletes books.
+        if (sourceId == LocalScraper.ID) return scraper(sourceId).getMangaDetails(mangaId)
         return try {
             val details = cached("details:$sourceId:$mangaId", 30 * 60_000L) { scraper(sourceId).getMangaDetails(mangaId) }
             // Keep the cover we already know if the details page did not expose one.
@@ -409,7 +419,10 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
      * source in their id ([MIRROR_PREFIX]) and open there.
      */
     suspend fun getChapterList(sourceId: String, mangaId: String, force: Boolean = false): List<Chapter> =
-        uniqueChapters(
+        // Never looked up on other sources: the name of the reader's file stays on the phone.
+        if (sourceId == LocalScraper.ID) {
+            scraper(sourceId).getChapterList(mangaId).also { cachePut("chapters:$sourceId:$mangaId", it) }
+        } else uniqueChapters(
             try {
                 onlineChapterList(sourceId, mangaId, force)
             } catch (e: CancellationException) {
@@ -500,10 +513,18 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
         downloadChapters(sourceId, mangaId, listOf(chapter), chapters)
 
     fun downloadChapters(sourceId: String, mangaId: String, wanted: List<Chapter>, chapters: List<Chapter>) {
+        if (sourceId == LocalScraper.ID) return
         downloads?.downloadAll(sourceId, mangaId, wanted.map { DownloadRequest(it) }, chapters)
     }
 
     init {
+        local?.let { files ->
+            SourceRegistry.setLocal(LocalScraper(files))
+            files.onChanged = {
+                onLibraryChanged?.invoke()
+                onHistoryChanged?.invoke()
+            }
+        }
         // Also how a queue saved before the app was closed finds its pages again.
         downloads?.loader = { sourceId, mangaId, chapter ->
             loadChapter(sourceId, mangaId, chapter.id, chapter.chapterNumber).pages
@@ -530,6 +551,7 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
      * for new page addresses (a page that failed to load may have an expired one).
      */
     suspend fun loadChapter(sourceId: String, mangaId: String, chapterId: String, chapterNumber: Float, force: Boolean = false): ChapterPages {
+        if (sourceId == LocalScraper.ID) return ChapterPages(getChapterPages(sourceId, chapterId))
         // A downloaded chapter is read from the device, with or without a connection.
         downloads?.let { saved -> withContext(Dispatchers.IO) { saved.localPages(sourceId, mangaId, chapterId) } }
             ?.let { return ChapterPages(it) }
@@ -644,7 +666,8 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
     }
 
     /** The other sources a series can be moved to (see SourceMove.kt). */
-    internal fun moveTargets(sourceId: String): List<BaseScraper> = mirrorCandidates(exclude = sourceId)
+    internal fun moveTargets(sourceId: String): List<BaseScraper> =
+        if (sourceId == LocalScraper.ID) emptyList() else mirrorCandidates(exclude = sourceId)
 
     /** Sources that serve pages: the enabled ones first, then the stable built-ins that are switched off. */
     private fun mirrorCandidates(exclude: String): List<BaseScraper> {
@@ -695,6 +718,8 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
         runCatching {
             val before = now - KEEP_TITLES_MS
             val old = db.mangaDao().getUnusedMangas(before)
+                // Imported titles stay as long as their files do.
+                .filter { it.sourceId != LocalScraper.ID }
                 .filter { downloads?.savedChapterList(it.sourceId, it.id.removePrefix("${it.sourceId}:")) == null }
             old.map { it.id }.chunked(500).forEach { db.mangaDao().deleteUnusedMangas(it, before) }
             prefs.titlesCleanedAt = now
@@ -808,8 +833,11 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
 
     /** Keys of the titles in [among] that the lists show as the same series as [manga] (see [dedupeSeries]). */
     private fun copiesOf(manga: Manga, among: List<MangaEntity>): Set<String> {
+        // An imported book is never the same entry as a title on a website, whatever its name.
+        if (manga.sourceId == LocalScraper.ID) return setOf(manga.key)
         val name = normalize(manga.title)
-        return among.filter { name.isNotEmpty() && normalize(it.title) == name }.map { it.id }.toSet() + manga.key
+        return among.filter { it.sourceId != LocalScraper.ID && name.isNotEmpty() && normalize(it.title) == name }
+            .map { it.id }.toSet() + manga.key
     }
 
     suspend fun clearLibrary() = quietly { db.bookmarkDao().clearBookmarks() }

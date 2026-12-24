@@ -29,6 +29,14 @@ object SourceRegistry {
     @Volatile
     private var byId: Map<String, BaseScraper> = builtIn.associateBy { it.sourceId }
 
+    @Volatile
+    private var local: BaseScraper? = null
+
+    /** The reader's imported files ([LocalScraper]): found by id, but never among [all]. */
+    fun setLocal(source: BaseScraper) {
+        local = source
+    }
+
     /** User catalogs first: they are the most reliable sources the app can have. */
     val all: List<BaseScraper> get() = opds + builtIn
 
@@ -48,9 +56,9 @@ object SourceRegistry {
         own != null && own.scheme == url.scheme && own.host == url.host && own.port == url.port
     }
 
-    operator fun get(id: String): BaseScraper? = byId[id]
+    operator fun get(id: String): BaseScraper? = if (id == LocalScraper.ID) local else byId[id]
 
-    fun name(id: String): String = byId[id]?.sourceName ?: id
+    fun name(id: String): String = if (id == LocalScraper.ID) LocalScraper.NAME else byId[id]?.sourceName ?: id
 
     fun imageReferer(id: String): String? = byId[id]?.imageReferer
 }
