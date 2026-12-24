@@ -1,5 +1,6 @@
 package com.mangapill.app.ui.screens.details
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -8,6 +9,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import com.mangapill.app.ui.components.READABLE_WIDTH
 import com.mangapill.app.data.repository.setRead
 import com.mangapill.app.data.scraper.SourceRegistry
 import androidx.compose.foundation.layout.Arrangement
@@ -248,7 +250,9 @@ fun MangaDetailsScreen(
         )
     }
 
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Tablets and landscape: the page keeps a readable width, and still scrolls from the margins.
+        val side = ((maxWidth - READABLE_WIDTH) / 2).coerceAtLeast(0.dp)
         val m = manga
         when {
             loading && m == null -> DetailsSkeleton()
@@ -267,6 +271,7 @@ fun MangaDetailsScreen(
             else -> LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = side),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item { Hero(m) }

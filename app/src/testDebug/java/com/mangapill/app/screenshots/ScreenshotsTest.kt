@@ -156,6 +156,10 @@ class ScreenshotsTest {
         step("16-reader-immersive") { rule.onRoot().performTouchInput { click(center) } }
         step("17-reader-paged") { rule.onRoot().performTouchInput { click(center) }; settle(); tap("Webtoon"); settle(3000) }
     }
+    @Test fun appUpdate() {
+        seed(); app.appUpdates.record(com.mangapill.app.data.update.UpdateInfo("9.9.9", "Two pages side by side on tablets.", "https://github.com/x/y.apk", null, "2026-12-24"))
+        launch(); shot("39-update-notice"); step("39-update-settings") { tap("Update") }
+    }
     @Test fun peek() { seed(); launch(); step("18-peek") { rule.onAllNodesWithText("Iron Tide", substring = true).onFirst().performTouchInput { longClick(durationMillis = 900) }; settle(6000) } }
     @Test fun settings() {
         seed(); launch(); tap("Settings"); settle(); shot("19-settings")
@@ -180,6 +184,17 @@ class ScreenshotsTest {
         seed(); launch(); shot("31-tablet-home"); step("32-tablet-library") { tap("Library") }
         step("33-tablet-details") { tap("Lantern Keeper"); settle(8000) }
     }
+    /** Opens the downloaded chapter by the widget's link, at [page]. */
+    private fun readerTour(prefix: String) {
+        seed(); app.repository.prefs.setReaderMode(com.mangapill.app.data.model.ReaderMode.MANGA_RTL)
+        online(); rule.mainClock.autoAdvance = false
+        val link = android.net.Uri.parse("mangapill://read?src=mangapill&manga=0&chapter=ch12&num=12")
+        ActivityScenario.launch<MainActivity>(android.content.Intent(android.content.Intent.ACTION_VIEW, link, app, MainActivity::class.java))
+        settle(12000); shot("$prefix-reader")
+        step("$prefix-options") { tapDesc("Reader options") }
+    }
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletReader() = readerTour("36-tablet")
+    @Test @Config(qualifiers = "w851dp-h393dp-land-xhdpi") fun landscapeReader() = readerTour("37-land")
     @Test @Config(qualifiers = "w851dp-h393dp-land-xhdpi") fun landscape() {
         seed(); launch(); shot("34-land-home"); step("35-land-filters") { tap("Categories") }
     }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.URI
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Provider for any OPDS catalog (OPDS 1.2 Atom or OPDS 2.0 JSON). Unlike the site scrapers it relies
@@ -48,11 +49,29 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
 
     // ---- Lists ----------------------------------------------------------------------------------
 
-    override suspend fun search(filters: SearchFilters): List<Manga> {
+    /** Where page N of a search is, as the page before it said ("next" link). */
+    private val searchPages = ConcurrentHashMap<String, String>()
+
+    override suspend fun search(filters: SearchFilters): List<Manga> = searchPage(filters, 1)
+
+    override suspend fun searchPage(filters: SearchFilters, page: Int): List<Manga> {
         val q = filters.query.trim()
-        if (q.isEmpty()) return getPopular()
-        val template = searchTemplate() ?: throw ScraperException("$sourceName does not offer search")
-        return list(expandSearch(template, q))
+        if (q.isEmpty()) return if (page <= 1) getPopular() else emptyList()
+        var url = searchPages["$page:$q"]
+        var at = page
+        if (url == null) {
+            val template = searchTemplate() ?: throw ScraperException("$sourceName does not offer search")
+            url = expandSearch(template, q)
+            at = 1
+        }
+        // Not seen yet (the results came from the cache, or the server was set up again): walk there.
+        while (at < page) {
+            url = feed(url!!).next?.href ?: return emptyList()
+            at++
+        }
+        val found = feed(url!!)
+        found.next?.href?.takeIf { it != url }?.let { searchPages["${page + 1}:$q"] = it }
+        return toMangas(found)
     }
 
     override suspend fun getPopular(): List<Manga> {

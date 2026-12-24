@@ -32,10 +32,14 @@ abstract class MangaThemesiaScraper : BaseScraper() {
         }
     }
 
-    override suspend fun search(filters: SearchFilters): List<Manga> {
+    override suspend fun search(filters: SearchFilters): List<Manga> = searchPage(filters, 1)
+
+    override suspend fun searchPage(filters: SearchFilters, page: Int): List<Manga> {
         val q = enc(filters.query.trim())
+        // WordPress pages a text search by path, the theme's browse list by parameter.
+        val path = if (page > 1) "/page/$page/" else "/"
         val url = if (isMadara) {
-            val sb = StringBuilder("/?s=$q&post_type=wp-manga")
+            val sb = StringBuilder("$path?s=$q&post_type=wp-manga")
             filters.genre?.let { sb.append("&genre[]=").append(it) }
             MADARA_STATUS[filters.status]?.let { sb.append("&status[]=").append(it) }
             sb.toString()
@@ -44,11 +48,12 @@ abstract class MangaThemesiaScraper : BaseScraper() {
             filters.status?.let { sb.append("&status=").append(it) }
             filters.type?.let { sb.append("&type=").append(it) }
             filters.genre?.let { sb.append("&genre[]=").append(it) }
+            if (page > 1) sb.append("&page=").append(page)
             sb.toString()
         } else {
-            "/?s=$q"
+            "$path?s=$q"
         }
-        return parseCards(fetchDocument(url))
+        return parseCards(fetchDocument(url, missingIsEmpty = page > 1))
     }
 
     override suspend fun getPopular(): List<Manga> =

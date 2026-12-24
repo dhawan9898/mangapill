@@ -47,6 +47,19 @@ internal fun interleaveSources(lists: List<List<Manga>>): List<Manga> {
     return out
 }
 
+/**
+ * [shown] followed by what [further] pages add to it. What is on screen keeps its place; a title
+ * already there, by key or name, is not added again.
+ */
+internal fun appendResults(shown: List<Manga>, further: List<List<Manga>>): List<Manga> {
+    val keys = shown.mapTo(HashSet()) { it.key }
+    val titles = shown.mapTo(HashSet()) { normalizeTitle(it.title) }
+    return shown + interleaveSources(further).filter {
+        val name = normalizeTitle(it.title)
+        keys.add(it.key) && (name.isEmpty() || titles.add(name))
+    }
+}
+
 /** A chapter list without repeated ids (they are the item keys of the chapter list on screen). */
 internal fun uniqueChapters(chapters: List<Chapter>): List<Chapter> = chapters.distinctBy { it.id }
 

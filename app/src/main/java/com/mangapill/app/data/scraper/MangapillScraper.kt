@@ -29,12 +29,15 @@ class MangapillScraper : BaseScraper() {
             (filters.status == null || filters.status in STATUSES) &&
             (filters.genre == null || Genres.bySlug(filters.genre) != null)
 
-    override suspend fun search(filters: SearchFilters): List<Manga> {
+    override suspend fun search(filters: SearchFilters): List<Manga> = searchPage(filters, 1)
+
+    override suspend fun searchPage(filters: SearchFilters, page: Int): List<Manga> {
         val url = StringBuilder("/search?q=").append(enc(filters.query.trim()))
             .append("&type=").append(filters.type.orEmpty())
             .append("&status=").append(enc(STATUSES[filters.status].orEmpty()))
         Genres.bySlug(filters.genre)?.let { url.append("&genre=").append(enc(it.name)) }
-        return parseMangaCards(fetchDocument(url.toString()))
+        if (page > 1) url.append("&page=").append(page)
+        return parseMangaCards(fetchDocument(url.toString(), missingIsEmpty = page > 1))
     }
 
     override suspend fun getPopular(): List<Manga> {

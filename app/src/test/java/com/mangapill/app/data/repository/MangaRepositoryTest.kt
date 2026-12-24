@@ -8,6 +8,7 @@ import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.local.MangaEntity
 import com.mangapill.app.data.model.Manga
 import com.mangapill.app.data.model.ReadingHistory
+import com.mangapill.app.data.model.SearchFilters
 import com.mangapill.app.data.opds.OpdsServer
 import com.mangapill.app.data.prefs.AppPrefs
 import com.mangapill.app.data.scraper.MangaDexScraper
@@ -67,6 +68,30 @@ class MangaRepositoryTest {
     private fun series(id: String, title: String) = """<entry><id>$id</id><title>$title</title><link rel="subsection" type="application/atom+xml" href="$id"/></entry>"""
     private fun book(id: String) = """<entry><id>$id</id><title>$id</title><link rel="http://vaemendis.net/opds-pse/stream" type="image/jpeg" href="/pages/$id/{pageNumber}" pse:count="2"/></entry>"""
     private fun addServer(id: String) = OpdsServer(id, id, "$base/$id/").also(prefs::saveOpdsServer)
+
+    @Test fun aSearchCarriesOnThroughTheNextPagesAndEnds() = runBlocking {
+        val server = addServer("p")
+        val next = """<link rel="next" type="application/atom+xml" href="/p/s2"/>"""
+        site["/p/"] = feed("""<link rel="search" type="application/atom+xml" href="$base/p/s?q={searchTerms}"/>""")
+        site["/p/s?q=blade"] = feed(next, series("/s/1", "Blade One"))
+        site["/p/s2"] = feed(series("/s/2", "Blade Two"), series("/s/3", "Blade One"))
+        val filters = SearchFilters(query = "blade")
+        val first = repo.searchStream(filters, server.sourceId).last()
+        assertEquals(listOf("Blade One"), first.items.map { it.title })
+        assertEquals(listOf(server.sourceId), first.answered)
+
+        val second = repo.searchMore(filters, mapOf(server.sourceId to 2))
+        assertEquals(listOf("Blade One", "Blade Two"), appendResults(first.items, second.bySource.values.toList()).map { it.title })
+        assertEquals(emptyList<Manga>(), repo.searchMore(filters, mapOf(server.sourceId to 3)).bySource.getValue(server.sourceId))
+    }
+
+    @Test fun aFailedPageSaysSoAndKeepsItsPlace() = runBlocking {
+        val server = addServer("q")
+        site["/q/"] = feed("""<link rel="search" type="application/atom+xml" href="$base/q/s?q={searchTerms}"/>""")
+        val more = repo.searchMore(SearchFilters(query = "gone"), mapOf(server.sourceId to 2))
+        assertTrue(more.bySource.isEmpty())
+        assertEquals(1, more.failures.size)
+    }
 
     @Test fun browsingKeepsWhatIsAlreadyKnownAboutATitle() = runBlocking {
         val server = addServer("a")

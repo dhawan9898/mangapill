@@ -114,6 +114,30 @@ class ReadingScreensTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
+    fun landscapeShowsTwoPagesAndFinishesTheChapter() {
+        prefs.setReaderMode(ReaderMode.MANGA_HORIZONTAL)
+        read(12, 2, 60f)
+        reader(12)
+        // Page 1 stands alone, so page 2 comes with page 3: the end of this three-page chapter.
+        waitFor("Page 2–3 / 3")
+        // Both are on screen (this server has no pictures to give).
+        waitFor("Failed to load page 2. Tap to retry.")
+        waitFor("Failed to load page 3. Tap to retry.")
+        rule.waitUntil(15_000) {
+            rule.onAllNodesWithText("Page 2–3 / 3").fetchSemanticsNodes().isNotEmpty() &&
+                runBlocking { repo.startPageOf(source, manga, chapterId(12)) } == 3
+        }
+    }
+
+    @Test fun portraitShowsOnePage() {
+        prefs.setReaderMode(ReaderMode.MANGA_HORIZONTAL)
+        read(12, 2, 60f)
+        reader(12)
+        waitFor("Page 2 / 3")
+    }
+
     private fun waitFor(text: String) = rule.waitUntil(15_000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
 
     @Test fun savedTitleShowsWhileTheSourceIsSlow() {
@@ -173,6 +197,9 @@ class ReadingScreensTest {
         waitFor("Couldn't check for the next chapter")
         assertEquals(0, rule.onAllNodesWithText("You're all caught up").fetchSemanticsNodes().size)
         feedFails = false
+        // The pages above grow as their images settle, which pushes this button under the reader's
+        // bottom bar. Scroll to the end again, as a reader would, before tapping it.
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(3)
         rule.onNodeWithText("Try again").performClick()
         // The list is back, and the next chapter is added under this one.
         waitFor("End of chapter 12")

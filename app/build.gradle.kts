@@ -1,6 +1,8 @@
+import java.time.Duration
+
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.ksp)
     alias(libs.plugins.detekt)
 }
@@ -14,7 +16,11 @@ val hasReleaseKey = releaseKeyPassword != null && releaseKeystore?.let { file(it
 
 android {
     namespace = "com.mangapill.app"
-    compileSdk = 34
+    // Newer Compose needs the 37.1 APIs to compile against. targetSdk below is what decides
+    // how the app behaves on a phone, and it has not moved.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "com.mangapill.app"
@@ -49,22 +55,19 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("release")
-            isMinifyEnabled = false
+            // Unused code and resources are dropped; see proguard-rules.pro.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
         buildConfig = true
-    }
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.8"
     }
     testOptions {
         // android.* calls that are not mocked return defaults instead of throwing.
@@ -92,6 +95,8 @@ detekt {
 }
 
 tasks.withType<Test>().configureEach {
+    // A stuck test fails the run instead of holding it for hours.
+    timeout.set(Duration.ofMinutes(20))
     // Robolectric downloads Android itself from Maven Central; MAVEN_REPO_URL points it at a mirror.
     System.getenv("MAVEN_REPO_URL")?.let { systemProperty("robolectric.dependency.repo.url", it) }
     // ScreenshotsTest only runs when SCREENSHOTS=1, and needs more memory than the other tests.
@@ -153,5 +158,5 @@ dependencies {
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation(libs.okhttp.mockwebserver)
 }

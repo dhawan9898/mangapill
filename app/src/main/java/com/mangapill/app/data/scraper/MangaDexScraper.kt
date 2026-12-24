@@ -33,9 +33,15 @@ class MangaDexScraper : BaseScraper() {
             (filters.status == null || filters.status in setOf("ongoing", "completed", "hiatus")) &&
             (filters.genre == null || filters.genre in TAGS)
 
-    override suspend fun search(filters: SearchFilters): List<Manga> {
+    override suspend fun search(filters: SearchFilters): List<Manga> = searchPage(filters, 1)
+
+    override suspend fun searchPage(filters: SearchFilters, page: Int): List<Manga> {
+        val offset = (page - 1) * SEARCH_PAGE
+        // The API refuses to page past this.
+        if (offset + SEARCH_PAGE > MAX_WINDOW) return emptyList()
         val q = filters.query.trim()
-        val url = StringBuilder("/manga?limit=30&$listFilters")
+        val url = StringBuilder("/manga?limit=$SEARCH_PAGE&$listFilters")
+        if (offset > 0) url.append("&offset=").append(offset)
         if (q.isNotEmpty()) {
             url.append("&title=").append(URLEncoder.encode(q, "UTF-8")).append("&order[relevance]=desc")
         } else {
@@ -240,6 +246,9 @@ class MangaDexScraper : BaseScraper() {
     }
 
     companion object {
+        private const val SEARCH_PAGE = 30
+        private const val MAX_WINDOW = 10_000
+
         internal val LANGUAGES = mapOf("manga" to "ja", "manhwa" to "ko", "manhua" to "zh")
 
         /** MangaDex tag ids for [com.mangapill.app.data.model.Genres]. */

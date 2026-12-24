@@ -36,13 +36,16 @@ class ComickScraper : BaseScraper() {
             (filters.status == null || filters.status in STATUSES) &&
             (filters.genre == null || Genres.bySlug(filters.genre) != null)
 
-    override suspend fun search(filters: SearchFilters): List<Manga> {
+    override suspend fun search(filters: SearchFilters): List<Manga> = searchPage(filters, 1)
+
+    override suspend fun searchPage(filters: SearchFilters, page: Int): List<Manga> {
         val url = StringBuilder("/v1.0/search?limit=30&tachiyomi=true")
         val q = filters.query.trim()
         if (q.isNotEmpty()) url.append("&q=").append(URLEncoder.encode(q, "UTF-8")) else url.append("&sort=follow")
         COUNTRIES[filters.type]?.let { url.append("&country=").append(it) }
         STATUSES[filters.status]?.let { url.append("&status=").append(it) }
         filters.genre?.let { url.append("&genres=").append(it) }
+        if (page > 1) url.append("&page=").append(page)
         return parseList(getJsonArray(url.toString()))
     }
 

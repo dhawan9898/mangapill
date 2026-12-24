@@ -143,7 +143,7 @@ fun SearchScreen(
                 label = "searchContent"
             ) { searching ->
                 if (searching) {
-                    SearchResults(state, columns, open) { peek = it }
+                    SearchResults(state, columns, open, autoLoad = !searchFocused || state.submitted) { peek = it }
                 } else {
                     SearchIdle(
                         recents = recents,
@@ -266,7 +266,14 @@ private val FullSpan: androidx.compose.foundation.lazy.grid.LazyGridItemSpanScop
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun SearchResults(state: HomeState, columns: Int, onOpen: (Manga) -> Unit, onPeek: (Manga) -> Unit) {
+private fun SearchResults(
+    state: HomeState,
+    columns: Int,
+    onOpen: (Manga) -> Unit,
+    /** Off while the suggestion panel covers the grid: its end is not being looked at. */
+    autoLoad: Boolean,
+    onPeek: (Manga) -> Unit
+) {
     LaunchedEffect(state.results.size, state.searchPending) { state.restoreResultsPosition() }
     LazyVerticalGrid(
         state = state.resultsGrid,
@@ -296,7 +303,7 @@ private fun SearchResults(state: HomeState, columns: Int, onOpen: (Manga) -> Uni
 
         when {
             state.results.isNotEmpty() -> items(state.results, key = { it.key }) { m ->
-                MangaPosterCard(m, onClick = { onOpen(m) }, modifier = Modifier.animateItemPlacement(), onLongClick = { onPeek(m) })
+                MangaPosterCard(m, onClick = { onOpen(m) }, modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null), onLongClick = { onPeek(m) })
             }
 
             state.searchPending -> items(6, key = { "skeleton$it" }) { PosterSkeleton() }
@@ -312,6 +319,33 @@ private fun SearchResults(state: HomeState, columns: Int, onOpen: (Manga) -> Uni
                     onAction = if (failed != null) state::retrySearch else null
                 )
             }
+        }
+        if (state.results.isNotEmpty() && !state.searchPending) {
+            item(key = "more", span = FullSpan) { MoreResults(state, autoLoad) }
+        }
+    }
+}
+
+/** The end of the grid: fetches the next page as it comes into view, and says how that goes. */
+@Composable
+private fun MoreResults(state: HomeState, autoLoad: Boolean) {
+    LaunchedEffect(state.results.size, state.loadingMore, state.canLoadMore, autoLoad) {
+        if (autoLoad && state.moreError == null) state.loadMore()
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        val error = state.moreError
+        when {
+            state.loadingMore -> Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(color = PurpleAccent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Loading more…", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            error != null -> {
+                Text("Couldn't load more. $error", color = TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.size(8.dp))
+                GlassChip("Try again", false, state::loadMore)
+            }
+            !state.canLoadMore -> Text("No more results", color = TextMuted, fontSize = 12.sp)
         }
     }
 }
