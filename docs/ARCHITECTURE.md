@@ -151,8 +151,19 @@ Source mapping is part of the key, so the same title from two sources is two row
   with a "next chapter" page, and tapping the outer thirds turns pages.
 * Progress (page + percentage) is written to Room per chapter on every page change and restored when reopening.
 * Resume (`data/repository/ReadingProgress.kt`): the chapter being read, or the next once it is finished.
+  A series that only has a place (it came from a sync or an old backup) counts as read up to it. That is written
+  down (`settlePlace`) before anything else is recorded for it, and a place from another device or a backup goes
+  in through `arriveAt` (`SyncedPlace.kt`), so chapters read elsewhere are ticked here without filling in ones
+  the reader skipped or unticked. Do not write `reading_history` directly for places from outside.
   Opening an earlier chapter does not move the place until that chapter is read to its end. A chapter whose
   id is gone is found by its number, then the nearest earlier chapter. The series page offers a second
   place when the reader has gone back.
 * The next 4 pages are pre-fetched; near the end of a chapter the whole next chapter is downloaded into
   Coil's disk cache so it opens instantly and survives a poor connection.
+
+## Screens that Android recreates
+
+Dark mode, font size, folding and split screen recreate the activity. Home and Search keep their state in
+`HomeViewModel`, which also saves the search, the filters and the list positions for when the app is closed in
+the background (`HomeState.save`); restored results are looked up again first. A list whose rows load after it
+is shown goes back to its position with `KeepPosition`.

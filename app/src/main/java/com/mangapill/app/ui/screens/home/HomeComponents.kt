@@ -183,6 +183,7 @@ fun SuggestionsPanel(
     pending: Boolean,
     /** False while the text is too short to search for (one letter and no filter). */
     searching: Boolean,
+    failed: Boolean,
     recents: List<String>,
     onPick: (Manga) -> Unit,
     onRecent: (String) -> Unit,
@@ -217,7 +218,7 @@ fun SuggestionsPanel(
                 }
             }
         } else {
-            SuggestionResults(query, results, pending, searching, onPick, onSeeAll)
+            SuggestionResults(query, results, pending, searching, failed, onPick, onSeeAll)
         }
     }
 }
@@ -228,6 +229,7 @@ private fun SuggestionResults(
     results: List<Manga>,
     pending: Boolean,
     searching: Boolean,
+    failed: Boolean,
     onPick: (Manga) -> Unit,
     onSeeAll: () -> Unit
 ) {
@@ -244,7 +246,11 @@ private fun SuggestionResults(
                 }
             } else {
                 Text(
-                    if (searching) "No matches for \"${query.trim()}\"" else "Type at least 2 letters to search",
+                    when {
+                        !searching -> "Type at least 2 letters to search"
+                        failed -> "Couldn't search. Check your connection and try again."
+                        else -> "No matches for \"${query.trim()}\""
+                    },
                     color = TextSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(16.dp)

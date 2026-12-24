@@ -9,6 +9,9 @@ import com.mangapill.app.data.model.ReaderMode
 import com.mangapill.app.data.opds.OpdsServer
 import com.mangapill.app.data.opds.PersonalUrls
 import com.mangapill.app.data.prefs.AppPrefs
+import com.mangapill.app.data.repository.arriveAt
+import com.mangapill.app.data.repository.settlePlace
+import com.mangapill.app.data.repository.toChapterProgress
 import com.mangapill.app.data.sync.LibrarySync
 import com.mangapill.app.data.sync.LibrarySync.toBookmark
 import com.mangapill.app.data.sync.LibrarySync.toHistory
@@ -179,13 +182,25 @@ class Backup(
                     saved++
                 }
             }
+            // Series that only have a place here: what it stands for is written down before the file's
+            // rows join it, or the ticks before it would go.
+            val detailed = (file.optJSONArray("chapterProgress").objects() + file.optJSONArray("readMarks").objects())
+                .map { localId(it.optString("mangaId")) }.toSet()
+            detailed.forEach { db.historyDao().settlePlace(it) }
             for (o in file.optJSONArray("history").objects()) {
                 val row = o.toHistory() ?: continue
                 val id = localId(row.mangaId)
+                val place = row.copy(mangaId = id, chapterId = LibrarySync.reveal(here(row.chapterId), id, prefs))
                 val old = db.historyDao().getHistoryOnce(id)
                 if (old == null || row.lastReadAt > old.lastReadAt) {
-                    db.historyDao().upsertHistory(row.copy(mangaId = id, chapterId = LibrarySync.reveal(here(row.chapterId), id, prefs)))
+                    db.historyDao().arriveAt(place)
                     read++
+                }
+                // The file says nothing but the place: everything before it was read.
+                if (id !in detailed && db.historyDao().countChapterProgress(id) > 0) {
+                    val below = db.historyDao().getReadMarkOnce(id)?.readBelow ?: 0f
+                    if (row.chapterNumber > below) db.historyDao().upsertReadMark(ReadMarkEntity(id, row.chapterNumber))
+                    if (db.historyDao().getChapterProgressOnce(id, place.chapterId) == null) db.historyDao().upsertChapterProgress(place.toChapterProgress())
                 }
             }
             for (o in file.optJSONArray("chapterProgress").objects()) {

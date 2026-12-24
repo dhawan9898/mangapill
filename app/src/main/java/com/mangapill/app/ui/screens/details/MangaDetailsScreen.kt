@@ -80,6 +80,7 @@ import com.mangapill.app.data.repository.MangaRepository
 import com.mangapill.app.ui.screens.library.CategoryDialog
 import com.mangapill.app.ui.components.MangaCover
 import com.mangapill.app.ui.components.DownloadAllButton
+import com.mangapill.app.ui.components.KeepPosition
 import com.mangapill.app.ui.components.rememberNotificationAsk
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
@@ -226,6 +227,7 @@ fun MangaDetailsScreen(
     val readIds = remember(chapters, progress) { progress?.readIds(chapters).orEmpty() }
     val target = remember(chapters, progress) { progress?.let { resumeTarget(chapters, it) } }
     val listState = rememberLazyListState()
+    KeepPosition(listState, ready = manga != null && chapters.isNotEmpty())
     // Once the cover has scrolled away, a bar with the title takes its place.
     val scrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
 
@@ -410,7 +412,7 @@ fun MangaDetailsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Chapters (${chapters.size})", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
+                            Text(if (chapters.isEmpty()) "Chapters" else "Chapters (${chapters.size})", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 // Saves every chapter listed below (all of them, or the ones the filter shows).
                                 if (downloads != null && visibleChapters.isNotEmpty()) {

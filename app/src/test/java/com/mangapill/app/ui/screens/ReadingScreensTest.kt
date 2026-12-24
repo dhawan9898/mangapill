@@ -55,7 +55,8 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w393dp-h851dp-port-xhdpi", application = android.app.Application::class)
 class ReadingScreensTest {
-    @get:Rule val rule = createComposeRule()
+    @get:Rule(order = 0) val closing = ClosesAfter { db.close() }
+    @get:Rule(order = 1) val rule = createComposeRule()
     private val ctx: Context = ApplicationProvider.getApplicationContext()
     private val db = Room.inMemoryDatabaseBuilder(ctx, AppDatabase::class.java).allowMainThreadQueries().build()
     private val prefs = AppPrefs(ctx)
@@ -93,7 +94,6 @@ class ReadingScreensTest {
     @After fun stop() {
         answer.countDown()
         http.shutdown()
-        db.close()
         ReaderPrefs.get(ctx).apply { setContinuous(true); setVolumeKeys(false); setPageFit(PageFit.SCREEN) }
         prefs.setReaderMode(ReaderMode.WEBTOON)
     }
