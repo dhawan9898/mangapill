@@ -1,6 +1,6 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.ksp)
     alias(libs.plugins.detekt)
 }
@@ -14,7 +14,11 @@ val hasReleaseKey = releaseKeyPassword != null && releaseKeystore?.let { file(it
 
 android {
     namespace = "com.mangapill.app"
-    compileSdk = 34
+    // Newer Compose needs the 37.1 APIs to compile against. targetSdk below is what decides
+    // how the app behaves on a phone, and it has not moved.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "com.mangapill.app"
@@ -56,15 +60,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
         buildConfig = true
-    }
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.8"
     }
     testOptions {
         // android.* calls that are not mocked return defaults instead of throwing.
@@ -153,5 +151,5 @@ dependencies {
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation(libs.okhttp.mockwebserver)
 }

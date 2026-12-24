@@ -552,7 +552,7 @@ private fun ReaderContent(
                     state = pagerState,
                     reverseLayout = rtl,
                     userScrollEnabled = !zoom.isZoomed,
-                    beyondBoundsPageCount = 1,
+                    beyondViewportPageCount = 1,
                     modifier = Modifier.fillMaxSize()
                 ) { i ->
                     if (i < pages.size) {

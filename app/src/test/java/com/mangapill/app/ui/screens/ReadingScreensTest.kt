@@ -173,6 +173,9 @@ class ReadingScreensTest {
         waitFor("Couldn't check for the next chapter")
         assertEquals(0, rule.onAllNodesWithText("You're all caught up").fetchSemanticsNodes().size)
         feedFails = false
+        // The pages above grow as their images settle, which pushes this button under the reader's
+        // bottom bar. Scroll to the end again, as a reader would, before tapping it.
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(3)
         rule.onNodeWithText("Try again").performClick()
         // The list is back, and the next chapter is added under this one.
         waitFor("End of chapter 12")

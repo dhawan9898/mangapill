@@ -199,7 +199,7 @@ private fun HistoryList(entries: List<HistoryEntry>, onContinue: (HistoryEntry) 
         items(entries, key = { it.manga.key }) { entry ->
             Row(
                 modifier = Modifier
-                    .animateItemPlacement()
+                    .animateItem(fadeInSpec = null, fadeOutSpec = null)
                     .fillMaxWidth()
                     .liquidGlass(RoundedCornerShape(18.dp), 0.06f)
                     .clickable { onContinue(entry) }

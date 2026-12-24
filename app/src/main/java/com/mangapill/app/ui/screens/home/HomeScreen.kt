@@ -26,9 +26,9 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.mangapill.app.ui.theme.PurpleAccent
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -144,15 +144,22 @@ fun HomeScreen(
     // Pull down from the top to reload every rail, like CineStream's Home. The rows stay on screen
     // while they reload (HomeState.refreshHome), so only the bubble shows that work is going on.
     val pull = rememberPullToRefreshState()
-    if (pull.isRefreshing) {
-        LaunchedEffect(Unit) { state.refreshHome() }
-    }
-    LaunchedEffect(state.refreshing) {
-        if (state.refreshing) pull.startRefresh() else pull.endRefresh()
-    }
-
     // Clipped: the idle refresh bubble waits above the top edge, which offline is the notice's strip.
-    Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(pull.nestedScrollConnection)) {
+    PullToRefreshBox(
+        isRefreshing = state.refreshing,
+        onRefresh = state::refreshHome,
+        state = pull,
+        modifier = Modifier.fillMaxSize().clipToBounds(),
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pull,
+                isRefreshing = state.refreshing,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding(),
+                containerColor = PurpleAccent,
+                color = Color.White
+            )
+        }
+    ) {
     if (ownRowsLoaded || !state.waitForOwnRows) LazyColumn(
         state = state.homeList,
         contentPadding = PaddingValues(bottom = bottomContentPadding()),
@@ -277,13 +284,6 @@ fun HomeScreen(
             }
         }
     }
-
-    PullToRefreshContainer(
-        state = pull,
-        modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding(),
-        containerColor = PurpleAccent,
-        contentColor = Color.White
-    )
     }
 
     if (showCategories) {

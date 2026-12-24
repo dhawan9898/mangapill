@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prepares a fresh Ubuntu container (cloud session) to build the app: JDK 17 and the Android SDK.
-# CI builds with JDK 17 (Gradle 8.2 does not officially support 21, the usual default). Safe to run again.
+# CI builds with JDK 17, so this matches it. Safe to run again.
 set -euo pipefail
 
 SDK="${ANDROID_HOME:-/opt/android-sdk}"
@@ -22,7 +22,7 @@ if [ ! -x "$SDKMANAGER" ]; then
 fi
 export JAVA_HOME="$JDK"
 yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-"$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+"$SDKMANAGER" "platform-tools" "platforms;android-37.1" "build-tools;36.0.0" >/dev/null
 
 echo "sdk.dir=$SDK" > "$ROOT/local.properties"
 

@@ -296,7 +296,7 @@ private fun SearchResults(state: HomeState, columns: Int, onOpen: (Manga) -> Uni
 
         when {
             state.results.isNotEmpty() -> items(state.results, key = { it.key }) { m ->
-                MangaPosterCard(m, onClick = { onOpen(m) }, modifier = Modifier.animateItemPlacement(), onLongClick = { onPeek(m) })
+                MangaPosterCard(m, onClick = { onOpen(m) }, modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null), onLongClick = { onPeek(m) })
             }
 
             state.searchPending -> items(6, key = { "skeleton$it" }) { PosterSkeleton() }
