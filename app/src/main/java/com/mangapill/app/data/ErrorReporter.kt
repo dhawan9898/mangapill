@@ -50,6 +50,11 @@ object ErrorReporter {
 
     @Volatile private var config: Config? = null
     private val lock = Any()
+    /**
+     * Keeps store writes in order without holding [lock] across them: a write that stalls must not
+     * stall everyone who reports or reads. Taken before [lock], never while holding it.
+     */
+    private val writes = Any()
     private val queue = ArrayList<JSONObject>()
     private val seen = HashMap<String, JSONObject>()
     private var sentThisSession = 0
@@ -116,8 +121,10 @@ object ErrorReporter {
 
     private fun persist() {
         val c = config ?: return
-        val text = synchronized(lock) { if (queue.isEmpty()) null else JSONArray(queue.takeLast(MAX_QUEUED)).toString() }
-        runCatching { c.store.set(QUEUE_KEY, text) }
+        synchronized(writes) {
+            val text = synchronized(lock) { if (queue.isEmpty()) null else JSONArray(queue.takeLast(MAX_QUEUED)).toString() }
+            runCatching { c.store.set(QUEUE_KEY, text) }
+        }
     }
 
     /**
@@ -143,8 +150,8 @@ object ErrorReporter {
         }
     }
 
-    private fun rememberProblem(kind: String, message: String) {
-        synchronized(lock) {
+    private fun rememberProblem(kind: String, message: String) = synchronized(writes) {
+        val saved = synchronized(lock) {
             loadRecent(config)
             val i = recent.indexOfFirst { it.kind == kind && it.message == message }
             val now = System.currentTimeMillis()
@@ -152,15 +159,19 @@ object ErrorReporter {
             val entry = if (i >= 0) recent.removeAt(i).let { it.copy(at = now, count = it.count + 1) } else RecentProblem(now, kind, clip(message, 300), 1)
             recent.add(0, entry)
             while (recent.size > RECENT_MAX) recent.removeAt(recent.size - 1)
-            config?.store?.set(RECENT_KEY, JSONArray(recent.map { JSONObject().put("at", it.at).put("kind", it.kind).put("message", it.message).put("count", it.count) }).toString())
+            JSONArray(recent.map { JSONObject().put("at", it.at).put("kind", it.kind).put("message", it.message).put("count", it.count) }).toString()
         }
+        config?.store?.set(RECENT_KEY, saved)
     }
 
     /** Newest first. */
     fun recentProblems(): List<RecentProblem> = synchronized(lock) { loadRecent(config); recent.toList() }
 
     fun clearRecentProblems() {
-        synchronized(lock) { recent.clear(); config?.store?.set(RECENT_KEY, null) }
+        synchronized(writes) {
+            synchronized(lock) { recent.clear() }
+            config?.store?.set(RECENT_KEY, null)
+        }
     }
 
     fun report(kind: String, message: String, error: Throwable? = null, context: Map<String, Any?> = emptyMap()) {
@@ -170,12 +181,19 @@ object ErrorReporter {
             val text = clip(scrubUrls(message.ifBlank { error?.toString() ?: "Unknown error" }), 2000)
             val stack = error?.let { StringWriter().also { w -> it.printStackTrace(PrintWriter(w)) }.toString() }
             val print = fingerprint(kind, text, stack)
+            var repeatQueued: Boolean? = null
             synchronized(lock) {
                 seen[print]?.let { earlier ->
                     earlier.put("occurrences", (earlier.optInt("occurrences", 1) + 1).coerceAtMost(100_000))
-                    if (queue.contains(earlier)) persist()
-                    return
+                    repeatQueued = queue.contains(earlier)
                 }
+            }
+            // Saved outside the lock (see [writes]).
+            repeatQueued?.let {
+                if (it) persist()
+                return
+            }
+            synchronized(lock) {
                 if (sentThisSession >= MAX_PER_SESSION) return
                 sentThisSession++
                 val row = JSONObject()

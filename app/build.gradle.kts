@@ -1,3 +1,5 @@
+import java.time.Duration
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -93,6 +95,8 @@ detekt {
 }
 
 tasks.withType<Test>().configureEach {
+    // A stuck test fails the run instead of holding it for hours.
+    timeout.set(Duration.ofMinutes(20))
     // Robolectric downloads Android itself from Maven Central; MAVEN_REPO_URL points it at a mirror.
     System.getenv("MAVEN_REPO_URL")?.let { systemProperty("robolectric.dependency.repo.url", it) }
     // ScreenshotsTest only runs when SCREENSHOTS=1, and needs more memory than the other tests.

@@ -20,6 +20,7 @@ jobs:
   build:
     name: Build & Release
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -40,7 +41,13 @@ jobs:
       # ---- Pull requests: just prove it compiles ------------------------------------------------
       # detekt findings listed in config/detekt/baseline.xml are tolerated; new ones fail the build.
       - name: Static analysis, unit tests and Android lint
-        run: ./gradlew detekt testDebugUnitTest lintDebug --continue --stacktrace
+        # If the tests hang, print every test thread's stack before Gradle gives up on them.
+        run: |
+          (sleep 900; for p in $(jps -q); do echo "::group::Threads of $p"; jstack "$p" || true; echo "::endgroup::"; done) &
+          WATCHDOG=$!
+          ./gradlew detekt testDebugUnitTest lintDebug --continue --stacktrace && STATUS=0 || STATUS=$?
+          kill $WATCHDOG 2>/dev/null || true
+          exit $STATUS
 
       - name: Upload check reports
         if: failure()
@@ -59,6 +66,7 @@ jobs:
   # ---- Merges to main: signed, versioned release ----------------------------------------------
   release:
     name: Publish release
+    timeout-minutes: 30
     needs: build
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
