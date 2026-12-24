@@ -25,6 +25,8 @@ import com.mangapill.app.data.scraper.MangaDexScraper
 import com.mangapill.app.data.scraper.ScraperException
 import com.mangapill.app.data.scraper.SourceRegistry
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -529,7 +531,8 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
      */
     suspend fun loadChapter(sourceId: String, mangaId: String, chapterId: String, chapterNumber: Float, force: Boolean = false): ChapterPages {
         // A downloaded chapter is read from the device, with or without a connection.
-        downloads?.localPages(sourceId, mangaId, chapterId)?.let { return ChapterPages(it) }
+        downloads?.let { saved -> withContext(Dispatchers.IO) { saved.localPages(sourceId, mangaId, chapterId) } }
+            ?.let { return ChapterPages(it) }
         val failure: Exception
         if (chapterId.startsWith(MIRROR_PREFIX)) {
             // A chapter from a borrowed chapter list (see getChapterList): open it where it came from,
@@ -598,9 +601,9 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
         accept: suspend (sourceId: String, mangaId: String) -> Boolean
     ): Pair<String, String>? {
         val titleKey = "$sourceId:$mangaId"
-        knownMirror(sourceId, mangaId, failed)?.let { known -> if (runCatching { accept(known.first, known.second) }.getOrDefault(false)) return known }
+        knownMirror(sourceId, mangaId, failed)?.let { known -> if (attempt { accept(known.first, known.second) } == true) return known }
 
-        val seed = runCatching { getMangaDetails(sourceId, mangaId) }.getOrNull() ?: return null
+        val seed = attempt { getMangaDetails(sourceId, mangaId) } ?: return null
         val keys = ChapterMirror.titleKeys(seed)
         val queries = ChapterMirror.queries(seed)
         if (keys.isEmpty() || queries.isEmpty()) return null
@@ -610,7 +613,7 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
                 async {
                     withTimeoutOrNull(MIRROR_SEARCH_TIMEOUT_MS) {
                         for (q in queries) {
-                            val hits = runCatching { source.search(SearchFilters(q)) }.getOrNull().orEmpty()
+                            val hits = attempt { source.search(SearchFilters(q)) }.orEmpty()
                             ChapterMirror.bestMatch(hits, keys)?.let { return@withTimeoutOrNull Triple(source, it.first, it.second) }
                         }
                         null
@@ -620,12 +623,16 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
         }
         // Best match first; equal scores keep the candidate order (enabled sources first).
         for ((source, manga, _) in matches.sortedByDescending { it.third }) {
-            if (!runCatching { accept(source.sourceId, manga.id) }.getOrDefault(false)) continue
+            if (attempt { accept(source.sourceId, manga.id) } != true) continue
             mirrors[titleKey] = source.sourceId to manga.id
             return source.sourceId to manga.id
         }
         return null
     }
+
+    /** What [block] found, or null when the source failed. A cancelled caller still stops here. */
+    private suspend inline fun <T> attempt(block: () -> T): T? =
+        runCatching(block).onFailure { currentCoroutineContext().ensureActive() }.getOrNull()
 
     private suspend fun pagesOn(sourceId: String, mangaId: String, number: Float, force: Boolean = false): ChapterPages? = try {
         val chapter = ChapterMirror.sameChapter(ownChapterList(sourceId, mangaId), number)
@@ -737,7 +744,7 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // not saved
+            com.mangapill.app.data.ErrorReporter.report("library", "Not saved: ${e.message}", e)
         }
     }
 

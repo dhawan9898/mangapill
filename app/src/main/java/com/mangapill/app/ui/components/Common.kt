@@ -1,5 +1,6 @@
 package com.mangapill.app.ui.components
 
+import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -280,3 +281,7 @@ fun friendlyError(e: Throwable): String = com.mangapill.app.data.ErrorText.descr
 val READABLE_WIDTH = 840.dp
 
 fun Modifier.readableWidth(): Modifier = fillMaxWidth().wrapContentWidth().widthIn(max = READABLE_WIDTH).fillMaxWidth()
+
+/** Poster grid columns: two on a phone; from tablet width as many as fit. */
+fun posterColumns(screenWidthDp: Int): GridCells =
+    if (screenWidthDp >= 600) GridCells.Adaptive(140.dp) else GridCells.Fixed(2)

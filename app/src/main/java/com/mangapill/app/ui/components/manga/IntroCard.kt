@@ -1,5 +1,11 @@
 package com.mangapill.app.ui.components.manga
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.runtime.mutableIntStateOf
+import com.mangapill.app.ui.components.PillButton
+import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.animation.animateContentSize
@@ -77,6 +83,8 @@ import androidx.compose.material.icons.outlined.ThumbDown
 
 /** Quick peek of a title in a glass bottom sheet: loads details and chapters on demand. */
 @OptIn(ExperimentalMaterial3Api::class)
+// Whatever a source throws is shown on the card with a retry, never crashes the app.
+@Suppress("TooGenericExceptionCaught", "SwallowedException")
 @Composable
 fun IntroCardSheet(
     manga: Manga,
@@ -89,10 +97,14 @@ fun IntroCardSheet(
     val scope = rememberCoroutineScope()
     var details by remember(manga.key) { mutableStateOf(manga) }
     var chapters by remember(manga.key) { mutableStateOf<List<Chapter>?>(null) }
-    val progress by remember(manga.key) { repository.seriesProgress(manga.sourceId, manga.id) }.collectAsState(initial = SeriesProgress.NONE)
+    var chaptersFailed by remember(manga.key) { mutableStateOf(false) }
+    var attempt by remember(manga.key) { mutableIntStateOf(0) }
+    // Null until read from the database, so the button never offers chapter 1 for a moment first.
+    val progress by remember(manga.key) { repository.seriesProgress(manga.sourceId, manga.id) }.collectAsState(initial = null)
     val bookmarked by remember(manga.key) { repository.isBookmarked(manga.sourceId, manga.id) }.collectAsState(initial = false)
 
-    LaunchedEffect(manga.key) {
+    LaunchedEffect(manga.key, attempt) {
+        chaptersFailed = false
         coroutineScope {
             launch {
                 runCatching { repository.getMangaDetails(manga.sourceId, manga.id) }.getOrNull()?.let { d ->
@@ -103,7 +115,13 @@ fun IntroCardSheet(
                 }
             }
             launch {
-                chapters = runCatching { repository.getChapterList(manga.sourceId, manga.id) }.getOrDefault(emptyList())
+                try {
+                    chapters = repository.getChapterList(manga.sourceId, manga.id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    chaptersFailed = true
+                }
             }
         }
     }
@@ -128,7 +146,10 @@ fun IntroCardSheet(
             onBookmarkToggle = { scope.launch { repository.toggleBookmark(details) } },
             onOpenDetails = onOpenDetails,
             onChapter = onChapter,
-            modifier = Modifier.navigationBarsPadding(),
+            // A long synopsis or a small screen: the rest of the card is a scroll away.
+            modifier = Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding(),
+            chaptersFailed = chaptersFailed,
+            onRetry = { attempt++ },
             onNotInterested = { repository.prefs.addNotInterested(manga.key); onDismiss() }
         )
     }
@@ -143,12 +164,16 @@ fun IntroCardSheet(
 fun IntroCard(
     manga: Manga,
     chapters: List<Chapter>?,
-    progress: SeriesProgress,
+    /** Null while it is being read from the database. */
+    progress: SeriesProgress?,
     isBookmarked: Boolean,
     onBookmarkToggle: () -> Unit,
     onOpenDetails: () -> Unit,
     onChapter: (Chapter) -> Unit,
     modifier: Modifier = Modifier,
+    /** The chapter list could not be loaded (and [chapters] is null). */
+    chaptersFailed: Boolean = false,
+    onRetry: () -> Unit = {},
     /** "Not interested": never suggested again (null hides the button). */
     onNotInterested: (() -> Unit)? = null
 ) {
@@ -219,14 +244,15 @@ fun IntroCard(
         }
 
         Spacer(Modifier.height(16.dp))
-        val target = remember(chapters, progress) { chapters?.let { resumeTarget(it, progress) } }
+        val target = remember(chapters, progress) { progress?.let { p -> chapters?.let { resumeTarget(it, p) } } }
         val start: @Composable (Modifier) -> Unit = { m ->
             PrimaryButton(onClick = { target?.let { onChapter(it.chapter) } }, enabled = target != null, modifier = m) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
                     when {
-                        chapters == null -> "Loading…"
+                        chaptersFailed -> "Not loaded"
+                        chapters == null || progress == null -> "Loading…"
                         target == null -> "No chapters"
                         else -> target.label
                     },
@@ -261,12 +287,16 @@ fun IntroCard(
         Spacer(Modifier.height(18.dp))
         Text("Recent chapters", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        if (chapters == null) {
+        if (chapters == null && chaptersFailed) {
+            Text("Couldn't load chapters.", color = TextMuted, fontSize = 12.sp)
+            Spacer(Modifier.height(8.dp))
+            PillButton("Try again", onRetry, icon = Icons.Default.Refresh)
+        } else if (chapters == null) {
             repeat(3) {
                 Box(Modifier.fillMaxWidth().padding(bottom = 6.dp).height(44.dp).clip(RoundedCornerShape(12.dp)).shimmer())
             }
         } else {
-            val readIds = remember(chapters, progress) { progress.readIds(chapters) }
+            val readIds = remember(chapters, progress) { progress?.readIds(chapters).orEmpty() }
             run {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (chapters.isEmpty()) Text("No chapters found on this source.", color = TextMuted, fontSize = 12.sp)

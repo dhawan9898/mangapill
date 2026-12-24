@@ -9,6 +9,8 @@ import com.mangapill.app.data.local.ReadingHistoryEntity
 import com.mangapill.app.data.opds.PersonalUrls
 import com.mangapill.app.data.prefs.AppPrefs
 import com.mangapill.app.data.repository.arriveAt
+import com.mangapill.app.data.repository.normalizeTitle
+import com.mangapill.app.data.repository.settlePlace
 import com.mangapill.app.data.model.ReaderMode
 import com.mangapill.app.ui.theme.AppTheme
 import com.mangapill.app.data.scraper.BaseScraper
@@ -224,7 +226,18 @@ object LibrarySync {
             if (missing.isNotEmpty()) db.mangaDao().insertMangas(missing)
 
             val keepHistory = history.map { it.mangaId }.toSet()
-            db.historyDao().getAllHistory().filter { it.mangaId !in keepHistory }.forEach { db.historyDao().deleteHistory(it.mangaId) }
+            // A series moved to another source on the other device keeps the ticks it had under its old
+            // id, as it does there (ticks are not synced). A real removal takes them along.
+            val names = keepHistory.toList().chunked(500).flatMap { db.mangaDao().getMangasByIds(it) }.map { normalizeTitle(it.title) }.filter { it.isNotEmpty() }.toSet()
+            db.historyDao().getAllHistory().filter { it.mangaId !in keepHistory }.forEach {
+                val title = db.mangaDao().getMangasByIds(listOf(it.mangaId)).firstOrNull()?.title
+                if (title != null && normalizeTitle(title) in names) {
+                    db.historyDao().settlePlace(it.mangaId)
+                    db.historyDao().deletePlace(it.mangaId)
+                } else {
+                    db.historyDao().deleteHistory(it.mangaId)
+                }
+            }
             val places = here.associateBy { it.mangaId }
             history.filter { it != places[it.mangaId] }.forEach { db.historyDao().arriveAt(it) }
 

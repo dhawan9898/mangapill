@@ -5,11 +5,14 @@ import com.mangapill.app.data.sync.CloudMerge
 import com.mangapill.app.data.sync.CloudSync
 import com.mangapill.app.data.sync.CollectionSpec
 import com.mangapill.app.data.sync.KeyValueStore
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -57,6 +60,8 @@ class CloudSyncTest {
 
     private class Device(server: FakeCloud, var history: JSONArray, var bookmarks: JSONArray, specs: Map<String, CollectionSpec>) {
         private val kv = HashMap<String, String>()
+        /** The library cannot be read (a full disk, a locked database). */
+        var broken = false
         val sync = CloudSync(
             "https://project.supabase.test", "k".repeat(40), "mangapill", specs,
             object : KeyValueStore {
@@ -64,7 +69,10 @@ class CloudSyncTest {
                 override fun set(key: String, value: String?) { if (value == null) kv.remove(key) else kv[key] = value }
             },
             OkHttpClient.Builder().addInterceptor(server).build(),
-            read = { mapOf("history" to JSONArray(history.toString()), "bookmarks" to JSONArray(bookmarks.toString())) },
+            read = {
+                check(!broken) { "database is locked" }
+                mapOf("history" to JSONArray(history.toString()), "bookmarks" to JSONArray(bookmarks.toString()))
+            },
             write = { state -> history = state["history"] as JSONArray; bookmarks = state["bookmarks"] as JSONArray }
         )
     }
@@ -88,6 +96,35 @@ class CloudSyncTest {
         same("[]", CloudMerge.canonical(tablet.bookmarks))
         assertNull(phone.sync.status.value.error)
         assertEquals("a@b.c", phone.sync.status.value.email)
+    }
+
+    @Test fun aLaterChangeDoesNotCutOffTheSyncThatIsRunning() = runBlocking {
+        val server = FakeCloud()
+        val phone = Device(server, arr("[]"), arr("""[{"id":"a"}]"""), mapOf("history" to history, "bookmarks" to list))
+        phone.sync.signIn("a@b.c", "right")
+        phone.bookmarks = arr("""[{"id":"a"},{"id":"c"}]""")
+        // The reader changes something else while the upload runs.
+        server.onUpload = { phone.sync.schedule(60_000) }
+        phone.sync.schedule(0)
+        withTimeout(5_000) { while (server.onUpload != null || phone.sync.status.value.syncing) delay(10) }
+        // Removed afterwards: the sync must know it had been uploaded, or it comes back from the cloud.
+        phone.bookmarks = arr("""[{"id":"a"}]""")
+        phone.sync.syncNow()
+        same("""[{"id":"a"}]""", CloudMerge.canonical(phone.bookmarks))
+    }
+
+    @Test fun anotherAccountsLibraryIsNotMergedWhenTheSignInCheckFailed() = runBlocking {
+        val server = FakeCloud()
+        val phone = Device(server, arr("[]"), arr("""[{"id":"a"}]"""), mapOf("history" to history, "bookmarks" to list))
+        phone.sync.signIn("a@b.c", "right")
+        phone.sync.signOut()
+        phone.broken = true
+        runCatching { phone.sync.signIn("b@b.c", "right") }
+        phone.broken = false
+        phone.sync.syncNow()
+        assertTrue(phone.sync.status.value.otherAccountsLibrary)
+        assertNull("nothing went to the other account", server.data("b", "bookmarks"))
+        assertFalse(phone.sync.status.value.syncing)
     }
 
     @Test fun createAccountForATakenEmailSaysSoInsteadOfWaitingForACode() = runBlocking {

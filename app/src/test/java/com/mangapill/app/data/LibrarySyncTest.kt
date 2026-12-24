@@ -113,6 +113,16 @@ class LibrarySyncTest {
         assertEquals(series to chapter, db.historyDao().getAllHistory().single().let { it.mangaId to it.chapterId })
     }
 
+    @Test fun aSeriesMovedElsewhereLosesItsPlaceButNotItsTicks() = runBlocking {
+        db.mangaDao().insertMangas(listOf("s:m", "t:m").map { MangaEntity(it, "Berserk", "m", "", "", "ONGOING", 0f, "", it.substringBefore(':'), 0f) })
+        db.historyDao().upsertHistory(ReadingHistoryEntity("s:m", "c3", 3f, 1, 0f, 5))
+        val moved = JSONObject().put("mangaId", "t:m").put("chapterId", "d3").put("chapterNumber", 3.0).put("lastReadAt", 9)
+        LibrarySync.write(db, prefs, mapOf("history" to JSONArray().put(moved), "bookmarks" to JSONArray(), "titles" to JSONObject()))
+        assertNull(db.historyDao().getHistoryOnce("s:m"))
+        assertEquals("what came before the place stays read", 3f, db.historyDao().getReadMarkOnce("s:m")!!.readBelow)
+        assertEquals(listOf("c3"), db.historyDao().getAllChapterProgress().filter { it.mangaId == "s:m" }.map { it.chapterId })
+    }
+
     @Test fun aServerAddedAgainWithANewKeyKeepsItsId() {
         prefs.saveOpdsServer(OpdsServer("t1", "K", root))
         prefs.removeOpdsServer("t1")

@@ -1,5 +1,6 @@
 package com.mangapill.app.ui.screens.search
 
+import com.mangapill.app.ui.components.posterColumns
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -98,7 +99,7 @@ fun SearchScreen(
     var searchFocused by remember { mutableStateOf(false) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
     var peek by remember { mutableStateOf<Manga?>(null) }
-    val columns = if (LocalConfiguration.current.screenWidthDp >= 600) 5 else 2
+    val columns = posterColumns(LocalConfiguration.current.screenWidthDp)
 
     // Opening the tab with nothing typed puts the cursor in the field, like the other apps.
     LaunchedEffect(Unit) {
@@ -268,7 +269,7 @@ private val FullSpan: androidx.compose.foundation.lazy.grid.LazyGridItemSpanScop
 @Composable
 private fun SearchResults(
     state: HomeState,
-    columns: Int,
+    columns: GridCells,
     onOpen: (Manga) -> Unit,
     /** Off while the suggestion panel covers the grid: its end is not being looked at. */
     autoLoad: Boolean,
@@ -277,7 +278,7 @@ private fun SearchResults(
     LaunchedEffect(state.results.size, state.searchPending) { state.restoreResultsPosition() }
     LazyVerticalGrid(
         state = state.resultsGrid,
-        columns = GridCells.Fixed(columns),
+        columns = columns,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomContentPadding()),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),

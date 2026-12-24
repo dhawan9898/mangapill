@@ -3,6 +3,7 @@ package com.mangapill.app.data.repository
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.mangapill.app.data.ErrorReporter
 import com.mangapill.app.data.download.ChapterDownloads
 import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.local.MangaEntity
@@ -68,6 +69,12 @@ class MangaRepositoryTest {
     private fun series(id: String, title: String) = """<entry><id>$id</id><title>$title</title><link rel="subsection" type="application/atom+xml" href="$id"/></entry>"""
     private fun book(id: String) = """<entry><id>$id</id><title>$id</title><link rel="http://vaemendis.net/opds-pse/stream" type="image/jpeg" href="/pages/$id/{pageNumber}" pse:count="2"/></entry>"""
     private fun addServer(id: String) = OpdsServer(id, id, "$base/$id/").also(prefs::saveOpdsServer)
+
+    @Test fun aWriteThatFailsIsReportedNotSwallowed() = runBlocking {
+        db.openHelper.writableDatabase.execSQL("DROP TABLE bookmarks")
+        repo.clearLibrary()
+        assertTrue(ErrorReporter.recentProblems().any { it.kind == "library" })
+    }
 
     @Test fun aSearchCarriesOnThroughTheNextPagesAndEnds() = runBlocking {
         val server = addServer("p")

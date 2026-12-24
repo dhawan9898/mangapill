@@ -480,6 +480,11 @@ fun MangaDetailsScreen(
                     }
                 }
 
+                // The list on screen is an earlier one: say so, or a new chapter seems not to exist.
+                if (chapters.isNotEmpty() && chaptersError != null) {
+                    item { RefreshFailedRow(onRetry = { reloadTick++ }) }
+                }
+
                 items(visibleChapters, key = { it.id }) { chapter ->
                     ChapterRow(
                         chapter = chapter,
@@ -562,6 +567,21 @@ fun MangaDetailsScreen(
             modifier = Modifier.statusBarsPadding().padding(10.dp)
         )
     }
+}
+
+@Composable
+internal fun RefreshFailedRow(onRetry: () -> Unit) {
+    Text(
+        text = "Couldn't refresh · Retry",
+        color = PurpleAccent,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onRetry)
+            .minimumInteractiveComponentSize()
+    )
 }
 
 @Composable

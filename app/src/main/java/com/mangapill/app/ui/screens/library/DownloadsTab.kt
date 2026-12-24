@@ -1,5 +1,6 @@
 package com.mangapill.app.ui.screens.library
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -181,7 +182,19 @@ fun DownloadsTab(
                         item,
                         onClick = {
                             val chapter = item.chapter
-                            if (manga != null && chapter != null && item.state is DownloadState.Done) onReadChapter(manga, chapter)
+                            val sourceId = title.sourceId
+                            val mangaId = title.mangaId
+                            when (item.state) {
+                                is DownloadState.Done -> if (manga != null && chapter != null) onReadChapter(manga, chapter)
+                                // No chapter list is passed: the one saved with the title stays as it is.
+                                is DownloadState.Failed ->
+                                    if (chapter != null && sourceId != null && mangaId != null) {
+                                        repository.downloadChapter(sourceId, mangaId, chapter, emptyList())
+                                    } else {
+                                        downloads.retryFailed()
+                                    }
+                                else -> Toast.makeText(context, "Not downloaded yet", Toast.LENGTH_SHORT).show()
+                            }
                         },
                         onRemove = { downloads.removeByKey(item.key) }
                     )
@@ -225,7 +238,8 @@ fun DownloadsTab(
 }
 
 @Composable
-private fun ChapterLine(item: DownloadedChapter, onClick: () -> Unit, onRemove: () -> Unit) {
+internal fun ChapterLine(item: DownloadedChapter, onClick: () -> Unit, onRemove: () -> Unit) {
+    var confirming by remember { mutableStateOf(false) }
     val name = item.chapter?.let { "Chapter ${formatChapterNumber(it.chapterNumber)}" } ?: "Saved chapter"
     Row(
         Modifier
@@ -241,14 +255,27 @@ private fun ChapterLine(item: DownloadedChapter, onClick: () -> Unit, onRemove: 
                     is DownloadState.Done -> formatSize(item.bytes)
                     is DownloadState.Queued -> "Waiting"
                     is DownloadState.Running -> if (s.total > 0) "Page ${s.done} of ${s.total}" else "Starting"
-                    is DownloadState.Failed -> s.message
+                    is DownloadState.Failed -> "${s.message} · Tap to retry"
                 },
                 color = if (item.state is DownloadState.Failed) androidx.compose.ui.graphics.Color(0xFFE5484D) else TextSecondary,
                 fontSize = 11.sp
             )
         }
-        IconButton(onClick = onRemove) {
+        // A finished download is only removed after asking; one in progress just stops.
+        IconButton(onClick = { if (item.state is DownloadState.Done) confirming = true else onRemove() }) {
             Icon(Icons.Default.Close, contentDescription = "Remove $name", tint = TextMuted, modifier = Modifier.size(18.dp))
         }
+    }
+    if (confirming) {
+        ConfirmDialog(
+            title = "Remove download?",
+            message = "$name will no longer be available offline.",
+            confirmLabel = "Remove",
+            onConfirm = {
+                confirming = false
+                onRemove()
+            },
+            onDismiss = { confirming = false }
+        )
     }
 }

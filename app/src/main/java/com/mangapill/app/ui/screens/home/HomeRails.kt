@@ -1,5 +1,8 @@
 package com.mangapill.app.ui.screens.home
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
@@ -77,6 +80,7 @@ import kotlin.math.absoluteValue
 
 /** Billboard carousel: cover art, rank badge, title, genres, a line of synopsis, Read / Info / My List. */
 @OptIn(ExperimentalFoundationApi::class)
+@Suppress("SwallowedException")
 @Composable
 fun HeroCarousel(
     items: List<Manga>,
@@ -95,7 +99,12 @@ fun HeroCarousel(
         while (autoAdvance && items.size > 1) {
             delay(6_000)
             if (!pagerState.isScrollInProgress) {
-                pagerState.animateScrollToPage((pagerState.currentPage + 1) % items.size, animationSpec = spring(stiffness = Spring.StiffnessVeryLow))
+                try {
+                    pagerState.animateScrollToPage((pagerState.currentPage + 1) % items.size, animationSpec = spring(stiffness = Spring.StiffnessVeryLow))
+                } catch (e: CancellationException) {
+                    // A finger took the pager mid-turn: that ends this turn, not the turning.
+                    currentCoroutineContext().ensureActive()
+                }
             }
         }
     }

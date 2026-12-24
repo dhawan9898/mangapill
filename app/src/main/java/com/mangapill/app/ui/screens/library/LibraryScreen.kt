@@ -1,5 +1,6 @@
 package com.mangapill.app.ui.screens.library
 
+import com.mangapill.app.ui.components.posterColumns
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -22,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -99,14 +99,15 @@ fun LibraryScreen(
     showUpdates: Boolean = false,
     onUpdatesShown: () -> Unit = {}
 ) {
-    val allHistory by remember { repository.historyEntries() }.collectAsState(initial = emptyList())
-    val allSaved by remember { repository.library() }.collectAsState(initial = emptyList())
-    val updates by remember { repository.newChapterUpdates() }.collectAsState(initial = emptyList())
+    val allHistory by remember { repository.historyEntries() }.collectAsState(initial = null)
+    // Null until read: an empty list is only called empty once it is known to be.
+    val allSaved by remember { repository.library() }.collectAsState(initial = null)
+    val updates by remember { repository.newChapterUpdates() }.collectAsState(initial = null)
     val undo = remember { PendingRemovals() }
     DisposableEffect(undo) { onDispose { undo.commit() } }
     // A removed row is hidden at once, and really removed when the chance to undo has passed.
-    val history = allHistory.filter { "h:" + it.manga.key != undo.current?.id }
-    val library = allSaved.filter { "l:" + it.manga.key != undo.current?.id }
+    val history = allHistory?.filter { "h:" + it.manga.key != undo.current?.id }
+    val library = allSaved?.filter { "l:" + it.manga.key != undo.current?.id }
     var tab by rememberSaveable { mutableStateOf(TAB_HISTORY) }
     LaunchedEffect(showUpdates) {
         if (showUpdates) {
@@ -123,7 +124,7 @@ fun LibraryScreen(
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().statusBarsPadding().readableWidth()) {
         ScreenHeader("My Library") {
-            if (tab == TAB_HISTORY && history.isNotEmpty()) {
+            if (tab == TAB_HISTORY && !history.isNullOrEmpty()) {
                 IconButton(onClick = { confirmClear = true }) {
                     Icon(Icons.Default.DeleteSweep, contentDescription = "Clear history", tint = TextSecondary)
                 }
@@ -134,7 +135,7 @@ fun LibraryScreen(
             options = listOf("History", "My List", "Updates", "Downloads"),
             selectedIndex = tab,
             onSelect = { tab = it },
-            counts = listOf(null, null, updates.size, null),
+            counts = listOf(null, null, updates?.size ?: 0, null),
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
         )
         AnimatedContent(
@@ -144,18 +145,18 @@ fun LibraryScreen(
             modifier = Modifier.fillMaxSize()
         ) { selected ->
             when (selected) {
-                TAB_HISTORY -> HistoryList(history, onContinue, onRemove = { entry ->
+                TAB_HISTORY -> if (history != null) HistoryList(history, onContinue, onRemove = { entry ->
                     undo.remove("h:" + entry.manga.key, "Removed ${entry.manga.title} from history") {
                         repository.removeFromHistory(entry.manga)
                     }
                 }, onBrowse = onBrowse)
-                TAB_MY_LIST -> SavedGrid(library, onMangaSelect, onRemove = { manga ->
+                TAB_MY_LIST -> if (library != null) SavedGrid(library, onMangaSelect, onRemove = { manga ->
                     undo.remove("l:" + manga.key, "Removed ${manga.title} from My List") {
                         // Only removes: pressing twice must never add it back.
                         if (repository.isBookmarked(manga.sourceId, manga.id).first()) repository.toggleBookmark(manga)
                     }
                 }, onMove = { manga, status -> scope.launch { repository.setBookmarkStatus(manga, status) } }, onBrowse = onBrowse)
-                TAB_UPDATES -> UpdatesTab(repository, updates, onMangaSelect)
+                TAB_UPDATES -> updates?.let { UpdatesTab(repository, it, onMangaSelect) }
                 else -> DownloadsTab(repository, onMangaSelect, onReadChapter, onBrowse)
             }
         }
@@ -166,7 +167,7 @@ fun LibraryScreen(
     if (confirmClear) {
         ConfirmDialog(
             title = "Clear reading history?",
-            message = "Your progress for all ${history.size} titles will be forgotten. Saved titles stay in My List.",
+            message = "Your progress for all ${history.orEmpty().size} titles will be forgotten. Saved titles stay in My List.",
             confirmLabel = "Clear",
             onConfirm = {
                 confirmClear = false
@@ -281,9 +282,8 @@ private fun SavedGrid(
         }.map { it.manga }
         if (sort == SavedSort.TITLE) matching.sortedBy { it.title.lowercase() } else matching
     }
-    val columns = if (LocalConfiguration.current.screenWidthDp >= 600) 5 else 2
     LazyVerticalGrid(
-        columns = GridCells.Fixed(columns),
+        columns = posterColumns(LocalConfiguration.current.screenWidthDp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottomContentPadding()),

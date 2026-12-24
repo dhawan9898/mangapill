@@ -5,7 +5,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.unit.IntSize
@@ -76,10 +77,13 @@ fun Modifier.zoomable(
     state: ZoomState,
     /** Where the tap landed and the size of the reader, so edges can turn pages. */
     onTap: (Offset, IntSize) -> Unit = { _, _ -> },
-    onOverflow: (Offset) -> Unit = {}
+    onOverflow: (Offset) -> Unit = {},
+    /** Where a tap acts at once and is never half of a double-tap (the page-turning edges). */
+    actsAtOnce: (Offset, IntSize) -> Boolean = { _, _ -> false }
 ): Modifier = this
     .pointerInput(state) {
-        detectTapGestures(
+        detectReaderTaps(
+            actsAtOnce = { actsAtOnce(it, size) },
             onTap = { onTap(it, size) },
             onDoubleTap = { state.toggle(it, size) }
         )
@@ -108,3 +112,39 @@ fun Modifier.zoomable(
         translationX = state.offsetX
         translationY = state.offsetY
     }
+
+/**
+ * Like detectTapGestures with a double-tap, except that a tap [actsAtOnce] accepts is reported as the
+ * finger lifts: quick taps there each count, instead of pairing up into a double-tap.
+ */
+private suspend fun PointerInputScope.detectReaderTaps(
+    actsAtOnce: (Offset) -> Boolean,
+    onTap: (Offset) -> Unit,
+    onDoubleTap: (Offset) -> Unit
+) = awaitEachGesture {
+    awaitFirstDown().consume()
+    val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+    up.consume()
+    if (actsAtOnce(up.position)) {
+        onTap(up.position)
+        return@awaitEachGesture
+    }
+    val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
+        var down = awaitFirstDown()
+        // Too soon after the first to be a second tap (a bouncing contact).
+        while (down.uptimeMillis < up.uptimeMillis + viewConfiguration.doubleTapMinTimeMillis) down = awaitFirstDown()
+        down
+    }
+    if (second == null) {
+        onTap(up.position)
+        return@awaitEachGesture
+    }
+    second.consume()
+    val secondUp = waitForUpOrCancellation()
+    if (secondUp == null) {
+        onTap(up.position)
+    } else {
+        secondUp.consume()
+        onDoubleTap(secondUp.position)
+    }
+}

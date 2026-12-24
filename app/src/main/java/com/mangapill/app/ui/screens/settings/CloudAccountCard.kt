@@ -1,5 +1,8 @@
 package com.mangapill.app.ui.screens.settings
 
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Visibility
@@ -112,33 +115,37 @@ fun AccountButton(cloud: CloudSync, modifier: Modifier = Modifier) {
 
     if (openDialog) {
         Dialog(onDismissRequest = { openDialog = false }) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(OledSurface)
-                    .padding(20.dp)
+            AccountDialogFrame(if (status.email != null) "Account & Sync" else "Sign In", onClose = { openDialog = false }) {
+                CloudAccountCard(cloud, inDialog = true)
+            }
+        }
+    }
+}
+
+/** The dialog around the account card. The card scrolls when the keyboard or a short screen leaves too little room. */
+@Composable
+internal fun AccountDialogFrame(title: String, onClose: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .imePadding()
+            .clip(RoundedCornerShape(20.dp))
+            .background(OledSurface)
+            .padding(20.dp)
+    ) {
+        Column {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            if (status.email != null) "Account & Sync" else "Sign In",
-                            color = TextPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        IconButton(onClick = { openDialog = false }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Close", tint = TextMuted)
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    CloudAccountCard(cloud, inDialog = true)
+                Text(title, color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = TextMuted)
                 }
             }
+            Spacer(Modifier.height(12.dp))
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { content() }
         }
     }
 }

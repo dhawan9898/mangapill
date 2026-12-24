@@ -13,6 +13,7 @@ import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.prefs.AppPrefs
 import com.mangapill.app.data.repository.MangaRepository
 import com.mangapill.app.data.scraper.BaseScraper
+import com.mangapill.app.data.scraper.OwnServerCalls
 import com.mangapill.app.data.sync.CloudSync
 import com.mangapill.app.data.sync.LibrarySync
 import com.mangapill.app.data.update.AppUpdateCheck
@@ -136,7 +137,7 @@ class MangapillApp : Application(), ImageLoaderFactory {
             .build()
 
         return ImageLoader.Builder(this)
-            .okHttpClient(client)
+            .callFactory(OwnServerCalls(client))
             .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
             // Big disk cache: this is what makes prefetched chapters readable offline.
             .diskCache { DiskCache.Builder().directory(cacheDir.resolve("image_cache")).maxSizeBytes(512L * 1024 * 1024).build() }

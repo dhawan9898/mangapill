@@ -2,6 +2,12 @@ package com.mangapill.app.data.scraper
 
 import com.mangapill.app.data.opds.OpdsAuthInterceptor
 import com.mangapill.app.data.opds.OpdsServer
+import okhttp3.Call
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 
 /** Every provider the app knows about: the built-in sites plus the OPDS servers the user added. */
 object SourceRegistry {
@@ -36,9 +42,27 @@ object SourceRegistry {
         com.mangapill.app.data.ErrorReporter.personalHosts = servers.map { com.mangapill.app.data.opds.PersonalUrls.host(it.url) }.toSet()
     }
 
+    /** Whether [url] is on one of the user's own OPDS servers (same scheme, host and port). */
+    fun isOwnServer(url: HttpUrl): Boolean = opds.any {
+        val own = it.server.url.toHttpUrlOrNull()
+        own != null && own.scheme == url.scheme && own.host == url.host && own.port == url.port
+    }
+
     operator fun get(id: String): BaseScraper? = byId[id]
 
     fun name(id: String): String = byId[id]?.sourceName ?: id
 
     fun imageReferer(id: String): String? = byId[id]?.imageReferer
+}
+
+/**
+ * Calls made by [client], without its overall time limit when they go to one of the user's own OPDS
+ * servers: a large page from a home server over a slow link can take longer than any limit that suits
+ * a public site. The connect and read timeouts still apply.
+ */
+class OwnServerCalls(private val client: OkHttpClient) : Call.Factory {
+    private val untimed by lazy { client.newBuilder().callTimeout(0, TimeUnit.SECONDS).build() }
+
+    override fun newCall(request: Request): Call =
+        (if (SourceRegistry.isOwnServer(request.url)) untimed else client).newCall(request)
 }

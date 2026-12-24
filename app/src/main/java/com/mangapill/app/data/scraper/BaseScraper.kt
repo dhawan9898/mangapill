@@ -27,7 +27,6 @@ import org.jsoup.nodes.Element
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
@@ -155,11 +154,9 @@ abstract class BaseScraper {
                     builder.header("X-Requested-With", "XMLHttpRequest")
                 }
 
-                val response = sharedClient.newCall(builder.build()).await()
-                val retryAfter = response.header("Retry-After")
-                val (code, body) = withContext(Dispatchers.IO) {
-                    response.use { it.code to it.body?.string().orEmpty() }
-                }
+                val reply = sharedClient.newCall(builder.build()).reply(sourceName)
+                val code = reply.code
+                val body = reply.body
                 if (code !in 200..299) {
                     val blocked = (code == 403 || code == 503) &&
                         (body.contains("Just a moment", true) || body.contains("cf-chl", true))
@@ -167,7 +164,7 @@ abstract class BaseScraper {
                         code,
                         if (blocked) "$sourceName is protected by Cloudflare and blocked the request"
                         else "$sourceName returned HTTP $code",
-                        retryAfter
+                        reply.retryAfter
                     )
                 }
                 return body
@@ -188,6 +185,12 @@ abstract class BaseScraper {
                     busyUntil = System.currentTimeMillis() + (asked ?: (BUSY_BACKOFF_MS * attempt * attempt))
                     continue
                 }
+            } catch (e: ScraperException) {
+                // Too large: asking again would bring the same.
+                com.mangapill.app.data.ErrorReporter.report(
+                    "source", e.message.orEmpty(), e, mapOf("source" to sourceId, "url" to fullUrl)
+                )
+                throw e
             } catch (e: IOException) {
                 lastError = e
             }
@@ -253,6 +256,8 @@ abstract class BaseScraper {
 
     private class HttpFailure(val code: Int, message: String, val retryAfter: String? = null) : IOException(message)
 
+    private class Reply(val code: Int, val body: String, val retryAfter: String?)
+
     private class MemoryCookieJar : CookieJar {
         private val store = ConcurrentHashMap<String, List<Cookie>>()
 
@@ -292,6 +297,9 @@ abstract class BaseScraper {
         private const val MAX_RETRY_AFTER_MS = 10 * 60_000L
         private const val TITLE_PAGE_TTL_MS = 15_000L
 
+        /** No page or feed comes near this; more would only run the phone out of memory. */
+        internal const val MAX_BODY_BYTES = 20L * 1024 * 1024
+
         /** A Retry-After header (seconds, or an HTTP date) as milliseconds from [now]; null when absent or unreadable. */
         internal fun retryAfterMs(header: String?, now: Long): Long? {
             val text = header?.trim().orEmpty()
@@ -317,7 +325,11 @@ abstract class BaseScraper {
                 .build()
         }
 
-        private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
+        /**
+         * Sends the call and reads the whole answer on OkHttp's thread, so that cancelling the
+         * coroutine stops a body still arriving, and the response is always closed.
+         */
+        private suspend fun Call.reply(sourceName: String): Reply = suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation { runCatching { cancel() } }
             enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -325,9 +337,21 @@ abstract class BaseScraper {
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    if (cont.isActive) cont.resume(response) else response.close()
+                    val reply = runCatching {
+                        response.use { Reply(it.code, it.text(sourceName), it.header("Retry-After")) }
+                    }
+                    if (cont.isActive) cont.resumeWith(reply)
                 }
             })
+        }
+
+        /** The body as text, refused past [MAX_BODY_BYTES] (counted after decompression). */
+        private fun Response.text(sourceName: String): String {
+            val body = body ?: return ""
+            if (body.source().request(MAX_BODY_BYTES + 1)) {
+                throw ScraperException("$sourceName sent a response that is too large")
+            }
+            return body.string()
         }
     }
 }

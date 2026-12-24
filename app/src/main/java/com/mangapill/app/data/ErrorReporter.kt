@@ -55,6 +55,10 @@ object ErrorReporter {
      * stall everyone who reports or reads. Taken before [lock], never while holding it.
      */
     private val writes = Any()
+    /** A burst of reports is written to storage once. */
+    private const val SAVE_DELAY_MS = 300L
+    private var saveJob: Job? = null
+    private var savePending = false
     private val queue = ArrayList<JSONObject>()
     private val seen = HashMap<String, JSONObject>()
     private var sentThisSession = 0
@@ -81,6 +85,8 @@ object ErrorReporter {
                 queue.addAll(0, restored)
                 while (queue.size > MAX_QUEUED) queue.removeAt(0)
             }
+            // Read now, so that reporting never has to wait for storage.
+            loadRecent(c)
         }
         if (queue.isNotEmpty()) schedule(3_000)
     }
@@ -119,11 +125,31 @@ object ErrorReporter {
         else -> clip(value.toString(), 500)
     }
 
-    private fun persist() {
+    /** Writes the queue and the recent problems to storage, on the calling thread. */
+    private fun save() {
         val c = config ?: return
         synchronized(writes) {
-            val text = synchronized(lock) { if (queue.isEmpty()) null else JSONArray(queue.takeLast(MAX_QUEUED)).toString() }
-            runCatching { c.store.set(QUEUE_KEY, text) }
+            val (queued, problems) = synchronized(lock) {
+                savePending = false
+                val rows = if (queue.isEmpty()) null else JSONArray(queue.takeLast(MAX_QUEUED)).toString()
+                rows to if (recent.isEmpty()) null else JSONArray(recent.map {
+                    JSONObject().put("at", it.at).put("kind", it.kind).put("message", it.message).put("count", it.count)
+                }).toString()
+            }
+            runCatching { c.store.set(QUEUE_KEY, queued) }
+            runCatching { c.store.set(RECENT_KEY, problems) }
+        }
+    }
+
+    /** [save] on the reporter's own scope: [report] is often called from the main thread. */
+    private fun saveSoon() {
+        synchronized(lock) {
+            if (config == null || savePending) return
+            savePending = true
+            saveJob = scope.launch {
+                delay(SAVE_DELAY_MS)
+                save()
+            }
         }
     }
 
@@ -150,28 +176,23 @@ object ErrorReporter {
         }
     }
 
-    private fun rememberProblem(kind: String, message: String) = synchronized(writes) {
-        val saved = synchronized(lock) {
-            loadRecent(config)
-            val i = recent.indexOfFirst { it.kind == kind && it.message == message }
-            val now = System.currentTimeMillis()
-            // A repeat moves to the top with its count raised; a new one goes on top.
-            val entry = if (i >= 0) recent.removeAt(i).let { it.copy(at = now, count = it.count + 1) } else RecentProblem(now, kind, clip(message, 300), 1)
-            recent.add(0, entry)
-            while (recent.size > RECENT_MAX) recent.removeAt(recent.size - 1)
-            JSONArray(recent.map { JSONObject().put("at", it.at).put("kind", it.kind).put("message", it.message).put("count", it.count) }).toString()
-        }
-        config?.store?.set(RECENT_KEY, saved)
+    private fun rememberProblem(kind: String, message: String) = synchronized(lock) {
+        loadRecent(config)
+        val i = recent.indexOfFirst { it.kind == kind && it.message == message }
+        val now = System.currentTimeMillis()
+        // A repeat moves to the top with its count raised; a new one goes on top.
+        val entry = if (i >= 0) recent.removeAt(i).let { it.copy(at = now, count = it.count + 1) } else RecentProblem(now, kind, clip(message, 300), 1)
+        recent.add(0, entry)
+        while (recent.size > RECENT_MAX) recent.removeAt(recent.size - 1)
+        saveSoon()
     }
 
     /** Newest first. */
     fun recentProblems(): List<RecentProblem> = synchronized(lock) { loadRecent(config); recent.toList() }
 
     fun clearRecentProblems() {
-        synchronized(writes) {
-            synchronized(lock) { recent.clear() }
-            config?.store?.set(RECENT_KEY, null)
-        }
+        synchronized(lock) { recent.clear() }
+        saveSoon()
     }
 
     fun report(kind: String, message: String, error: Throwable? = null, context: Map<String, Any?> = emptyMap()) {
@@ -188,9 +209,8 @@ object ErrorReporter {
                     repeatQueued = queue.contains(earlier)
                 }
             }
-            // Saved outside the lock (see [writes]).
             repeatQueued?.let {
-                if (it) persist()
+                if (it) saveSoon()
                 return
             }
             synchronized(lock) {
@@ -212,7 +232,8 @@ object ErrorReporter {
                 queue.add(row)
                 while (queue.size > MAX_QUEUED) queue.removeAt(0)
             }
-            persist()
+            // A crash is written before returning: the caller marks it as reported right after.
+            if (kind == "crash") save() else saveSoon()
             schedule(if (kind == "crash") 1_000 else 5_000)
         } catch (_: Throwable) {
             // reporting must never break the app
@@ -254,10 +275,8 @@ object ErrorReporter {
                     }
                 }.getOrDefault(true)
             }
-            if (!keep) {
-                synchronized(lock) { queue.removeAll(batch.toSet()) }
-                persist()
-            }
+            if (!keep) synchronized(lock) { queue.removeAll(batch.toSet()) }
+            save()
             if (synchronized(lock) { queue.isNotEmpty() }) schedule(if (keep) 30_000 else 1_000)
         }
     }
@@ -271,6 +290,11 @@ object ErrorReporter {
             sentThisSession = 0
             flushJob?.cancel()
             flushJob = null
+            saveJob?.cancel()
+            saveJob = null
+            savePending = false
+            recent.clear()
+            recentLoaded = false
         }
     }
 }
