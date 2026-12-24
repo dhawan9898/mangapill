@@ -29,7 +29,8 @@ echo "$LINEAGE_BASE64" | base64 -d > "$WORK/lineage.bin"
 
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
 mkdir -p "$(dirname "$OUT")"
-"$BT/zipalign" -f -p 4 "$IN" "$WORK/aligned.apk"
+# -P 16: native libraries stay loadable on phones with 16 KB memory pages.
+"$BT/zipalign" -f -P 16 4 "$IN" "$WORK/aligned.apk"
 
 export NEW_PASS="$KEYSTORE_PASSWORD" OLD_PASS="$OLD_KEYSTORE_PASSWORD"
 "$BT/apksigner" sign \

@@ -12,11 +12,9 @@ concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: false
 
+# Only the release job may write to the repository.
 permissions:
-  contents: write
-
-env:
-  IS_RELEASE: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+  contents: read
 
 jobs:
   build:
@@ -27,7 +25,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -53,12 +51,35 @@ jobs:
           if-no-files-found: ignore
 
       - name: Build debug APK (PR check)
-        if: env.IS_RELEASE != 'true'
+        if: github.ref != 'refs/heads/main' || github.event_name == 'pull_request'
         run: ./gradlew assembleDebug --stacktrace
 
-      # ---- Merges to main: signed, versioned release --------------------------------------------
+  # ---- Merges to main: signed, versioned release ----------------------------------------------
+  release:
+    name: Publish release
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Make Gradle Wrapper Executable
+        run: chmod +x gradlew
+
       - name: Compute next version (v1.0.x)
-        if: env.IS_RELEASE == 'true'
         id: version
         run: |
           git fetch --tags --force
@@ -74,7 +95,6 @@ jobs:
       # KEYSTORE_PASSWORD, KEY_ALIAS, OLD_KEYSTORE_BASE64, OLD_KEYSTORE_PASSWORD, OLD_KEY_ALIAS,
       # LINEAGE_BASE64), never in the repository.
       - name: Build release APK (unsigned)
-        if: env.IS_RELEASE == 'true'
         env:
           # Sign-in and sync: the Supabase project shared with AniStream and CineStream (public values).
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
@@ -82,7 +102,6 @@ jobs:
         run: ./gradlew assembleRelease --stacktrace -PversionName=${{ steps.version.outputs.name }} -PversionCode=${{ steps.version.outputs.code }}
 
       - name: Align and sign APK
-        if: env.IS_RELEASE == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -96,7 +115,6 @@ jobs:
           bash .github/scripts/sign-apk.sh "$UNSIGNED" "Mangapill-${{ steps.version.outputs.tag }}.apk"
 
       - name: Upload APK artifact
-        if: env.IS_RELEASE == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: mangapill-${{ steps.version.outputs.tag }}
@@ -104,7 +122,6 @@ jobs:
           if-no-files-found: error
 
       - name: Create GitHub Release
-        if: env.IS_RELEASE == 'true'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
