@@ -2,7 +2,14 @@ package com.mangapill.app.ui.screens.details
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import com.mangapill.app.data.repository.setRead
+import com.mangapill.app.data.scraper.SourceRegistry
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +39,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
@@ -67,8 +75,13 @@ import com.mangapill.app.data.download.DownloadState
 import com.mangapill.app.data.model.Chapter
 import com.mangapill.app.data.model.Manga
 import com.mangapill.app.data.model.MangaStatus
+import com.mangapill.app.data.repository.LibraryEntry
 import com.mangapill.app.data.repository.MangaRepository
+import com.mangapill.app.ui.screens.library.CategoryDialog
 import com.mangapill.app.ui.components.MangaCover
+import com.mangapill.app.ui.components.DownloadAllButton
+import com.mangapill.app.ui.components.KeepPosition
+import com.mangapill.app.ui.components.rememberNotificationAsk
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
@@ -89,40 +102,76 @@ import com.mangapill.app.ui.theme.PurpleAccent
 import com.mangapill.app.ui.theme.TextMuted
 import com.mangapill.app.ui.theme.TextPrimary
 import com.mangapill.app.ui.theme.TextSecondary
-import kotlinx.coroutines.async
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import com.mangapill.app.data.repository.ResumeKind
+import com.mangapill.app.data.repository.ResumeTarget
+import com.mangapill.app.data.repository.resumeTarget
+import kotlinx.coroutines.CancellationException
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.outlined.LiveTv
 
 @OptIn(ExperimentalLayoutApi::class)
+// Whatever a source throws while loading is shown to the reader, never crashes the page.
+@Suppress("TooGenericExceptionCaught")
 @Composable
 fun MangaDetailsScreen(
     sourceId: String,
     mangaId: String,
     repository: MangaRepository,
     onBack: () -> Unit,
-    onChapterSelect: (Chapter) -> Unit
+    onChapterSelect: (Chapter) -> Unit,
+    /** The series was moved to another source; its new entry takes this page's place. */
+    onMoved: (Manga) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
 
     var manga by remember { mutableStateOf<Manga?>(null) }
-    var chapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
+    // Coming back from the reader shows the list it was opened from at once, at the same position.
+    var chapters by remember { mutableStateOf(repository.recentChapterList(sourceId, mangaId)) }
     var loading by remember { mutableStateOf(true) }
+    var chaptersLoading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var chaptersError by remember { mutableStateOf<String?>(null) }
     var reloadTick by remember { mutableIntStateOf(0) }
 
-    var chapterFilter by remember { mutableStateOf("") }
-    var newestFirst by remember { mutableStateOf(true) }
-    var synopsisExpanded by remember { mutableStateOf(false) }
+    var chapterFilter by rememberSaveable { mutableStateOf("") }
+    val seriesKey = "$sourceId:$mangaId"
+    var newestFirst by remember(seriesKey) { mutableStateOf(!repository.prefs.isOldestFirst(seriesKey)) }
+    var synopsisExpanded by rememberSaveable { mutableStateOf(false) }
 
-    val progress by remember(sourceId, mangaId) { repository.getReadingHistory(sourceId, mangaId) }.collectAsState(initial = null)
+    // Null until read from the database, so the button never offers chapter 1 for a moment first.
+    val progress by remember(sourceId, mangaId) { repository.seriesProgress(sourceId, mangaId) }.collectAsState(initial = null)
     val bookmarked by remember(sourceId, mangaId) { repository.isBookmarked(sourceId, mangaId) }.collectAsState(initial = false)
+
+    val category by remember(sourceId, mangaId) { repository.bookmarkStatus(sourceId, mangaId) }.collectAsState(initial = null)
+    var choosingCategory by remember { mutableStateOf(false) }
 
     // Offline downloads: state per chapter, and the chapter whose removal is being confirmed.
     val downloads = repository.downloads
     val downloadStates by remember(downloads) { downloads?.states ?: MutableStateFlow<Map<String, DownloadState>>(emptyMap()) }.collectAsState()
     var removing by remember { mutableStateOf<Chapter?>(null) }
+    var moving by rememberSaveable { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    /** Marks by hand; says so when it could not be saved. */
+    fun mark(targets: List<Chapter>, read: Boolean) {
+        scope.launch {
+            if (!repository.setRead(sourceId, mangaId, chapters, targets, read)) {
+                android.widget.Toast.makeText(context, "Could not save that", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     // Debounce chapter clicks to prevent rapid double taps opening multiple reader instances
     var lastChapterClickTime by remember { mutableStateOf(0L) }
@@ -139,17 +188,31 @@ fun MangaDetailsScreen(
     LaunchedEffect(sourceId, mangaId, reloadTick) {
         loading = true
         error = null
-        chaptersError = null
-        // Load both in parallel; the chapter list failing must not hide the manga itself.
-        val details = async { runCatching { repository.getMangaDetails(sourceId, mangaId) } }
-        val list = async { runCatching { repository.getChapterList(sourceId, mangaId, force = reloadTick > 0) } }
-        val d = details.await()
-        val c = list.await()
-        manga = d.getOrNull()
-        chapters = c.getOrDefault(emptyList())
-        error = d.exceptionOrNull()?.let { friendlyError(it) }
-        chaptersError = c.exceptionOrNull()?.let { friendlyError(it) }
-        loading = false
+        // The two load side by side and each shows as soon as it is there.
+        launch {
+            // What is saved on the phone first: a slow source must not keep the page empty.
+            if (manga == null) manga = repository.savedManga(sourceId, mangaId)
+            try {
+                manga = repository.getMangaDetails(sourceId, mangaId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = friendlyError(e)
+            }
+            loading = false
+        }
+        launch {
+            chaptersLoading = true
+            chaptersError = null
+            try {
+                chapters = repository.getChapterList(sourceId, mangaId, force = reloadTick > 0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                chaptersError = friendlyError(e)
+            }
+            chaptersLoading = false
+        }
     }
 
     val visibleChapters = remember(chapters, chapterFilter, newestFirst) {
@@ -159,6 +222,30 @@ fun MangaDetailsScreen(
         }
         // Scrapers return newest first.
         if (newestFirst) filtered else filtered.reversed()
+    }
+
+    val readIds = remember(chapters, progress) { progress?.readIds(chapters).orEmpty() }
+    val target = remember(chapters, progress) { progress?.let { resumeTarget(chapters, it) } }
+    val listState = rememberLazyListState()
+    KeepPosition(listState, ready = manga != null && chapters.isNotEmpty())
+    // Once the cover has scrolled away, a bar with the title takes its place.
+    val scrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+
+    val shown = manga
+    val current = category
+    if (choosingCategory && shown != null && current != null) {
+        CategoryDialog(
+            entry = LibraryEntry(shown, current),
+            onMove = {
+                choosingCategory = false
+                scope.launch { repository.setBookmarkStatus(shown, it) }
+            },
+            onRemove = {
+                choosingCategory = false
+                scope.launch { repository.toggleBookmark(shown) }
+            },
+            onDismiss = { choosingCategory = false }
+        )
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -178,6 +265,7 @@ fun MangaDetailsScreen(
             }
 
             else -> LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -185,24 +273,28 @@ fun MangaDetailsScreen(
 
                 item {
                     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val target = remember(chapters, progress) { pickStartChapter(chapters, progress?.chapterId) }
+                        val fontScale = LocalDensity.current.fontScale
+                        val start: @Composable (Modifier) -> Unit = { modifier ->
                             PrimaryButton(
-                                onClick = { target?.let(safeChapterSelect) },
+                                onClick = { target?.let { safeChapterSelect(it.chapter) } },
                                 enabled = target != null,
-                                modifier = Modifier.weight(1f)
+                                modifier = modifier
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = when {
-                                        target == null -> "No chapters"
-                                        progress != null -> "Resume Ch. ${formatChapterNumber(progress!!.chapterNumber)}"
-                                        else -> "Start reading"
+                                        target != null -> target.label
+                                        chaptersLoading || progress == null -> "Loading…"
+                                        else -> "No chapters"
                                     },
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+                        val actions: @Composable () -> Unit = {
                             GlassIconButton(
                                 icon = if (bookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                 contentDescription = if (bookmarked) "Remove from library" else "Add to library",
@@ -215,6 +307,47 @@ fun MangaDetailsScreen(
                                 icon = Icons.Outlined.LiveTv,
                                 contentDescription = "Watch the anime in AniStream",
                                 onClick = { com.mangapill.app.CrossApp.watchAnime(ctx, m.title) }
+                            )
+                        }
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            // A narrow phone or large text: the main button gets a line of its own.
+                            if (maxWidth / fontScale < 270.dp) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    start(Modifier.fillMaxWidth())
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { actions() }
+                                }
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    start(Modifier.weight(1f))
+                                    actions()
+                                }
+                            }
+                        }
+                        // Saved titles show which list they are in, and can be moved from here.
+                        category?.let { current ->
+                            Text(
+                                text = "In My List: ${current.label} · Change",
+                                color = TextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { choosingCategory = true }
+                                    .minimumInteractiveComponentSize()
+                                    .padding(horizontal = 4.dp)
+                            )
+                        }
+                        target?.other?.let { other ->
+                            Text(
+                                text = "Or go to Ch. ${formatChapterNumber(other.chapterNumber)}",
+                                color = PurpleAccent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { safeChapterSelect(other) }
+                                    .minimumInteractiveComponentSize()
+                                    .padding(horizontal = 4.dp)
                             )
                         }
 
@@ -238,6 +371,17 @@ fun MangaDetailsScreen(
                             }
                         }
 
+                        Text(
+                            text = "Source: ${SourceRegistry.name(sourceId)}  ·  Move to another",
+                            color = PurpleAccent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { moving = true }
+                                .minimumInteractiveComponentSize()
+                        )
+
                         if (m.synopsis.isNotBlank()) {
                             Column {
                                 Text(
@@ -254,7 +398,7 @@ fun MangaDetailsScreen(
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
                                         .clickable { synopsisExpanded = !synopsisExpanded }
-                                        .padding(vertical = 6.dp)
+                                        .minimumInteractiveComponentSize()
                                 )
                             }
                         }
@@ -268,26 +412,22 @@ fun MangaDetailsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Chapters (${chapters.size})", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
+                            Text(if (chapters.isEmpty()) "Chapters" else "Chapters (${chapters.size})", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 // Saves every chapter listed below (all of them, or the ones the filter shows).
                                 if (downloads != null && visibleChapters.isNotEmpty()) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { visibleChapters.forEach { repository.downloadChapter(sourceId, mangaId, it, chapters) } }
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Default.Download, contentDescription = null, tint = PurpleAccent, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Download all", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    }
+                                    DownloadAllButton(
+                                        repository, sourceId, mangaId, visibleChapters, chapters,
+                                        filtered = chapterFilter.isNotBlank(), readIds = readIds, continueAt = target?.chapter
+                                    )
                                 }
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
-                                        .clickable { newestFirst = !newestFirst }
+                                        .clickable {
+                                            newestFirst = !newestFirst
+                                            repository.prefs.setOldestFirst(seriesKey, !newestFirst)
+                                        }
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -321,7 +461,7 @@ fun MangaDetailsScreen(
 
                 if (chapters.isEmpty()) {
                     item {
-                        if (loading) {
+                        if (chaptersLoading) {
                             Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(56.dp).clip(RoundedCornerShape(12.dp)).shimmer())
                         } else {
                             StateMessage(
@@ -338,9 +478,12 @@ fun MangaDetailsScreen(
                 items(visibleChapters, key = { it.id }) { chapter ->
                     ChapterRow(
                         chapter = chapter,
-                        isCurrent = progress?.chapterId == chapter.id,
-                        isRead = progress?.let { it.chapterNumber > chapter.chapterNumber } == true,
+                        isCurrent = target?.kind != ResumeKind.START && target?.chapter?.id == chapter.id,
+                        isRead = chapter.id in readIds,
                         onClick = { safeChapterSelect(chapter) },
+                        onMark = { read -> mark(listOf(chapter), read) },
+                        // This one and every chapter before it in reading order (the list is newest first).
+                        onMarkUpTo = { mark(chapters.drop(chapters.indexOf(chapter)), true) },
                         showDownload = downloads != null,
                         download = downloads?.let { downloadStates[it.keyOf(sourceId, mangaId, chapter.id)] },
                         onDownload = { repository.downloadChapter(sourceId, mangaId, chapter, chapters) },
@@ -354,6 +497,18 @@ fun MangaDetailsScreen(
 
                 item { Spacer(Modifier.height(24.dp)) }
             }
+        }
+
+        if (moving && m != null) {
+            MoveSourcePanel(
+                manga = m,
+                repository = repository,
+                onClose = { moving = false },
+                onMoved = {
+                    moving = false
+                    onMoved(it)
+                }
+            )
         }
 
         removing?.let { chapter ->
@@ -371,8 +526,31 @@ fun MangaDetailsScreen(
             )
         }
 
-        // Floating back button, above everything else.
-        GlassIconButton(
+        AnimatedVisibility(visible = m != null && scrolled, enter = fadeIn(), exit = fadeOut()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(OledBackground)
+                    .statusBarsPadding()
+                    // The same height as the back button and its margins, which sit on top of the bar.
+                    .heightIn(min = 64.dp)
+                    .padding(start = 66.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = m?.title.orEmpty(),
+                    color = TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() }
+                )
+            }
+        }
+
+        // Floating back button, above everything else (the move panel has its own way out).
+        if (!moving) GlassIconButton(
             icon = Icons.AutoMirrored.Filled.ArrowBack,
             contentDescription = "Back",
             onClick = onBack,
@@ -383,11 +561,12 @@ fun MangaDetailsScreen(
 
 @Composable
 private fun Hero(manga: Manga) {
-    Box(Modifier.fillMaxWidth().height(340.dp)) {
+    // Taller when large text needs it.
+    Box(Modifier.fillMaxWidth().heightIn(min = 340.dp), contentAlignment = Alignment.BottomStart) {
         // Blurred backdrop that dissolves into the aurora background instead of ending in a hard edge.
         Box(
             Modifier
-                .fillMaxSize()
+                .matchParentSize()
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                 .drawWithContent {
                     drawContent()
@@ -404,7 +583,7 @@ private fun Hero(manga: Manga) {
             Box(Modifier.fillMaxSize().background(if (light) Color.White.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.35f)))
         }
         Row(
-            modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 16.dp),
+            modifier = Modifier.statusBarsPadding().padding(horizontal = 16.dp).padding(top = 64.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.Bottom
         ) {
@@ -436,26 +615,30 @@ private fun Hero(manga: Manga) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChapterRow(
     chapter: Chapter,
     isCurrent: Boolean,
     isRead: Boolean,
     onClick: () -> Unit,
+    onMark: (Boolean) -> Unit,
+    onMarkUpTo: () -> Unit,
     showDownload: Boolean = false,
     download: DownloadState? = null,
     onDownload: () -> Unit = {},
     onRemove: (DownloadState) -> Unit = {}
 ) {
     val shape = RoundedCornerShape(12.dp)
+    var menu by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .liquidGlass(shape, if (isRead) 0.02f else 0.06f)
             .then(if (isCurrent) Modifier.border(1.5.dp, PurpleAccent, shape) else Modifier)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .combinedClickable(onClick = onClick, onLongClick = { menu = true }, onLongClickLabel = "Mark read or unread")
+            .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -483,21 +666,48 @@ private fun ChapterRow(
             Spacer(Modifier.width(6.dp))
             DownloadControl(download, onDownload, onRemove)
         }
+        Box {
+            Box(
+                Modifier.clip(RoundedCornerShape(10.dp)).clickable { menu = true }.minimumInteractiveComponentSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.MoreVert, contentDescription = "Chapter options", tint = TextSecondary, modifier = Modifier.size(20.dp))
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text(if (isRead) "Mark as unread" else "Mark as read") },
+                    onClick = {
+                        menu = false
+                        onMark(!isRead)
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Mark read up to here") },
+                    onClick = {
+                        menu = false
+                        onMarkUpTo()
+                    }
+                )
+            }
+        }
     }
 }
 
 /** Download / progress (tap to stop) / downloaded (tap to remove) / failed (tap to try again). */
 @Composable
 private fun DownloadControl(state: DownloadState?, onDownload: () -> Unit, onRemove: (DownloadState) -> Unit) {
+    val askNotifications = rememberNotificationAsk()
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable { if (state == null || state is DownloadState.Failed) onDownload() else onRemove(state) }
+            .clickable { if (state == null || state is DownloadState.Failed) { askNotifications(); onDownload() } else onRemove(state) }
+            .minimumInteractiveComponentSize()
             .padding(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         when (state) {
             null -> Icon(Icons.Default.Download, contentDescription = "Download chapter", tint = TextSecondary, modifier = Modifier.size(20.dp))
+            is DownloadState.Queued -> Icon(Icons.Default.Schedule, contentDescription = "Waiting to download. Tap to cancel", tint = TextSecondary, modifier = Modifier.size(20.dp))
             is DownloadState.Running -> {
                 if (state.total > 0) {
                     Text("${state.done}/${state.total}", fontSize = 11.sp, color = TextSecondary)
@@ -528,12 +738,17 @@ private fun DetailsSkeleton() {
     }
 }
 
-fun pickStartChapter(chapters: List<Chapter>, resumeChapterId: String?): Chapter? {
-    if (chapters.isEmpty()) return null
-    resumeChapterId?.let { id -> chapters.firstOrNull { it.id == id }?.let { return it } }
-    // Lists are newest-first, so the first chapter of the story is the last entry.
-    return chapters.last()
-}
+/** What the main button says: always the chapter it opens. */
+val ResumeTarget.label: String
+    get() {
+        val number = "Ch. ${formatChapterNumber(chapter.chapterNumber)}"
+        return when (kind) {
+            ResumeKind.START -> "Start reading"
+            ResumeKind.RESUME -> "Resume $number"
+            ResumeKind.NEXT -> "Continue with $number"
+            ResumeKind.CAUGHT_UP -> "Caught up · $number"
+        }
+    }
 
 fun formatChapterNumber(n: Float): String =
     if (n % 1f == 0f) n.toInt().toString() else n.toString()

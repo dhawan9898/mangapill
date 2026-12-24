@@ -87,18 +87,37 @@ data class ReadingHistory(
     val lastReadAt: Long = System.currentTimeMillis()
 )
 
+/** How far one chapter was read. */
+data class ChapterProgress(
+    val chapterId: String,
+    val chapterNumber: Float,
+    val lastReadPage: Int = 1,
+    val scrollPercentage: Float = 0f,
+    /** Read to its end at least once. */
+    val finished: Boolean = false,
+    val lastReadAt: Long = 0L
+)
+
 data class Bookmark(
     val mangaId: String,
     val status: BookmarkStatus = BookmarkStatus.READING,
     val addedAt: Long = System.currentTimeMillis()
 )
 
-enum class BookmarkStatus {
-    READING,
-    PLAN_TO_READ,
-    COMPLETED,
-    ON_HOLD,
-    DROPPED
+/** A library category. The names are stored and synced: do not rename them. */
+enum class BookmarkStatus(val label: String) {
+    READING("Reading"),
+    PLAN_TO_READ("Planned"),
+    COMPLETED("Completed"),
+    DROPPED("Dropped");
+
+    /** Whether new chapters of a title in this category are looked for. */
+    val followed: Boolean get() = this == READING || this == PLAN_TO_READ
+
+    companion object {
+        /** Anything unknown counts as being read, as every saved title did before there were categories. */
+        fun of(name: String): BookmarkStatus = entries.firstOrNull { it.name == name } ?: READING
+    }
 }
 
 enum class ReaderMode(val label: String) {

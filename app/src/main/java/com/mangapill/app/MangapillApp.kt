@@ -7,12 +7,16 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.mangapill.app.data.CrashLog
 import com.mangapill.app.data.download.ChapterDownloads
+import com.mangapill.app.data.download.DownloadSettings
+import com.mangapill.app.data.download.DownloadWorker
 import com.mangapill.app.data.local.AppDatabase
 import com.mangapill.app.data.prefs.AppPrefs
 import com.mangapill.app.data.repository.MangaRepository
 import com.mangapill.app.data.scraper.BaseScraper
 import com.mangapill.app.data.sync.CloudSync
 import com.mangapill.app.data.sync.LibrarySync
+import com.mangapill.app.data.updates.SeriesUpdates
+import com.mangapill.app.data.updates.UpdateCheckWorker
 import kotlinx.coroutines.launch
 
 class MangapillApp : Application(), ImageLoaderFactory {
@@ -20,12 +24,24 @@ class MangapillApp : Application(), ImageLoaderFactory {
     /** Single repository for the process so caches survive activity recreation. */
     val repository: MangaRepository by lazy {
         // Downloads live in filesDir, not the cache: clearing the image cache must not remove them.
-        MangaRepository(AppDatabase.getInstance(this), AppPrefs(this), ChapterDownloads(filesDir.resolve("downloads")))
+        val settings = DownloadSettings.get(this)
+        lateinit var downloads: ChapterDownloads
+        downloads = ChapterDownloads(
+            filesDir.resolve("downloads"),
+            // A fresh request with nothing running starts over, so it does not wait behind a back-off.
+            onQueued = { asked -> DownloadWorker.schedule(this, settings, replace = asked && !downloads.isRunning(), keep = !asked) },
+            online = settings::isOnline,
+            allowed = settings::mayDownload
+        )
+        MangaRepository(AppDatabase.getInstance(this), AppPrefs(this), downloads)
     }
+
+    /** New chapters of the series the reader follows. */
+    val updates: SeriesUpdates by lazy { SeriesUpdates(AppDatabase.getInstance(this), repository) }
 
     /** The user's account: syncs reading progress, My List and settings between devices. */
     val cloud: CloudSync by lazy {
-        LibrarySync.create(this, BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_KEY, AppDatabase.getInstance(this), repository.prefs)
+        LibrarySync.create(this, BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_KEY, AppDatabase.getInstance(this), repository.prefs) { repository.onHistoryChanged?.invoke() }
             .also { sync -> repository.onLibraryChanged = { sync.schedule() } }
     }
 
@@ -34,12 +50,36 @@ class MangapillApp : Application(), ImageLoaderFactory {
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
         CrashLog.install(filesDir, version)
         startErrorReporting(version)
+        // Built now, not on first use: a saved download queue carries on as soon as the app starts.
+        repository
         repository.onHistoryChanged = { ContinueReadingWidget.refresh(this) }
+        refreshWidgetOnLeaving()
+        val connectivity = getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        repository.isOnline = { runCatching { connectivity == null || connectivity.activeNetwork != null }.getOrDefault(true) }
+        com.mangapill.app.data.appScope("cleanup").launch { repository.removeOldTitles() }
+        com.mangapill.app.data.appScope("updates").launch {
+            repository.prefs.checkNewChapters.collect { UpdateCheckWorker.schedule(this@MangapillApp, it) }
+        }
+        // A server set up again (by hand, or from a backup) gives the titles kept for it their ids back.
+        com.mangapill.app.data.appScope("servers").launch {
+            repository.prefs.opdsServers.collect { LibrarySync.restoreIds(AppDatabase.getInstance(this@MangapillApp), repository.prefs) }
+        }
         // Remote kill switch for broken sources (data/RemoteSources.kt).
         com.mangapill.app.data.appScope("remote-config").launch {
             com.mangapill.app.data.RemoteSources.refresh(repository.prefs)
         }
     }
+
+    /** The home screen comes next: the widget shows the last page read, even inside its refresh pause. */
+    private fun refreshWidgetOnLeaving() = registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+        override fun onActivityStopped(activity: android.app.Activity) = ContinueReadingWidget.refresh(this@MangapillApp, force = true)
+        override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) = Unit
+        override fun onActivityStarted(activity: android.app.Activity) = Unit
+        override fun onActivityResumed(activity: android.app.Activity) = Unit
+        override fun onActivityPaused(activity: android.app.Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) = Unit
+        override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+    })
 
     /** Failures go to the app_errors table (see data/ErrorReporter.kt). */
     private fun startErrorReporting(version: String) {

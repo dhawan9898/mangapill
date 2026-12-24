@@ -56,6 +56,34 @@ Images are loaded by Coil with the Referer each source's CDN expects (`BaseScrap
    filters the site really honours.
 3. Register it in `SourceRegistry`. Mark it `isExperimental = true` until it is verified on a device.
 
+## Sync between devices
+
+`data/sync/CloudSync.kt` pulls the account's rows, merges them with this device (`CloudMerge`, three-way) and
+pushes what changed. Rules worth keeping:
+
+* **Conditional writes**: a row is updated only while its `updated_at` is still the one that was read, and a new
+  row is inserted only if no other device added it first. Otherwise the sync starts over, so two devices at once
+  do not erase each other's reading. The table needs no change for this.
+* **Personal servers stay private**: their titles and chapters are identified by address, and Kavita puts a key in
+  the address. `LibrarySync.upgrade` conceals those ids (`PersonalUrls`) in what is sent and in what older versions
+  stored; the database keeps the real ids. Error reports use the same rules.
+* **Another account**: the account a library was last synced with is remembered. When a different one signs in,
+  nothing is synced until the reader chooses to add the library, replace it or sign out.
+* **Tokens** are encrypted with the Android Keystore (`SealedStore`).
+
+## Library categories, new chapters and backups
+
+* **Categories** (`BookmarkStatus`: Reading, Planned, Completed, Dropped) sync in their own collection,
+  `categories` (mangaId, status, updatedAt; newest wins). `bookmarks` rows stay as versions without
+  categories write them, and those versions never touch `categories`. A server that refused the new
+  kind would still sync everything else.
+* **New chapters** (`data/updates`): every 12 hours WorkManager asks the sources of titles marked
+  Reading or Planned. The first check of a series only records what is out. One notification lists
+  everything waiting; Library → Updates shows it.
+* **Backups** (`data/backup`): one JSON file of titles, progress and settings. No passwords, user names
+  or tokens; personal-server ids are concealed as for sync, and a server whose address holds a key has
+  to be added again by hand. Restoring adds to what is there and keeps the newer copy.
+
 ## OPDS servers (the stable provider)
 
 Site scrapers break whenever a site changes its HTML or adds Cloudflare. OPDS is an open catalog
@@ -105,7 +133,14 @@ those chapters open there.
 | `mangas` | `id` = `"<sourceId>:<sourceMangaId>"` | title, slug, coverImage, synopsis, status, rating, genresCsv, sourceId, latestChapterNumber, cachedAt |
 | `chapters` | `id` | mangaId, chapterNumber, title, releaseDate, url |
 | `reading_history` | `mangaId` (same key as `mangas.id`) | chapterId, chapterNumber, lastReadPage, scrollPercentage, lastReadAt |
-| `bookmarks` | `mangaId` | status, addedAt |
+| `chapter_progress` | `mangaId`, `chapterId` | chapterNumber, lastReadPage, scrollPercentage, finished, lastReadAt |
+| `read_marks` | `mangaId` | readBelow |
+| `bookmarks` | `mangaId` | status (library category), addedAt, updatedAt |
+| `series_updates` | `mangaId` | latest, newCount, foundAt, checkedAt (this device only) |
+
+`reading_history` is the place a series is resumed; `chapter_progress` is what was read of each chapter
+(ticks, start page). `read_marks` keeps the ticks of series read before version 2, when every chapter
+below the saved one counted as read. Schema changes come with a step in `Migrations.kt`.
 
 Source mapping is part of the key, so the same title from two sources is two rows.
 
@@ -114,6 +149,21 @@ Source mapping is part of the key, so the same title from two sources is two row
 * Webtoon mode: zero-gap vertical `LazyColumn`. Paged mode: `HorizontalPager`; right-to-left mode is the same
   pager mirrored. The chosen mode is saved (Settings → Reader) and every chapter opens in it. Paged modes end
   with a "next chapter" page, and tapping the outer thirds turns pages.
-* Progress (page + percentage) is written to Room on every page change and restored when reopening.
+* Progress (page + percentage) is written to Room per chapter on every page change and restored when reopening.
+* Resume (`data/repository/ReadingProgress.kt`): the chapter being read, or the next once it is finished.
+  A series that only has a place (it came from a sync or an old backup) counts as read up to it. That is written
+  down (`settlePlace`) before anything else is recorded for it, and a place from another device or a backup goes
+  in through `arriveAt` (`SyncedPlace.kt`), so chapters read elsewhere are ticked here without filling in ones
+  the reader skipped or unticked. Do not write `reading_history` directly for places from outside.
+  Opening an earlier chapter does not move the place until that chapter is read to its end. A chapter whose
+  id is gone is found by its number, then the nearest earlier chapter. The series page offers a second
+  place when the reader has gone back.
 * The next 4 pages are pre-fetched; near the end of a chapter the whole next chapter is downloaded into
   Coil's disk cache so it opens instantly and survives a poor connection.
+
+## Screens that Android recreates
+
+Dark mode, font size, folding and split screen recreate the activity. Home and Search keep their state in
+`HomeViewModel`, which also saves the search, the filters and the list positions for when the app is closed in
+the background (`HomeState.save`); restored results are looked up again first. A list whose rows load after it
+is shown goes back to its position with `KeepPosition`.

@@ -78,7 +78,7 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
     private fun toMangas(feed: OpdsFeed): List<Manga> = feed.entries.mapNotNull { it.toManga() }
 
     private fun OpdsEntry.toManga(): Manga? {
-        val id = chapterId(this)?.let { "b:$it" } ?: feedLink?.let { "s:${it.href}" } ?: return null
+        val id = chapterId(this)?.let { "b:$it" } ?: feedLink?.let { "s:${server.toId(it.href)}" } ?: return null
         return Manga(
             id = id,
             title = title,
@@ -96,7 +96,7 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
     override suspend fun getMangaDetails(sourceMangaId: String): Manga {
         // A lone book has no feed of its own; the repository falls back to the row saved from the list.
         if (!sourceMangaId.startsWith("s:")) throw ScraperException("No details available for this book")
-        val feed = feed(sourceMangaId.removePrefix("s:"))
+        val feed = feed(server.fromId(sourceMangaId.removePrefix("s:")))
         val readable = feed.entries.filter { it.isReadable }
         return Manga(
             id = sourceMangaId,
@@ -115,7 +115,7 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
         if (sourceMangaId.startsWith("b:")) {
             return listOf(Chapter(id = sourceMangaId.removePrefix("b:"), mangaId = sourceMangaId, chapterNumber = 1f))
         }
-        val url = sourceMangaId.removePrefix("s:")
+        val url = server.fromId(sourceMangaId.removePrefix("s:"))
         var (entries, downloadsOnly) = readableEntries(url)
 
         // Some servers nest one more level (series → volumes → books). Descend once.
@@ -168,11 +168,11 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
             val count = sourceChapterId.removePrefix("p:").substringBefore(':').toIntOrNull()
                 ?.takeIf { it in 1..MAX_STREAMED_PAGES }
                 ?: throw ScraperException("This book has no readable pages")
-            val template = sourceChapterId.removePrefix("p:").substringAfter(':')
+            val template = server.fromId(sourceChapterId.removePrefix("p:").substringAfter(':'))
             (0 until count).map { PageImage(pageNumber = it + 1, imageUrl = OpdsParser.pageUrl(template, it), referer = null) }
         }
         sourceChapterId.startsWith("m:") -> {
-            val url = sourceChapterId.removePrefix("m:")
+            val url = server.fromId(sourceChapterId.removePrefix("m:"))
             val body = fetchText(url, mapOf("Accept" to "application/divina+json, application/webpub+json, application/json"))
             withContext(Dispatchers.Default) { OpdsParser.parseManifestPages(body, url) }
                 .mapIndexed { i, img -> PageImage(pageNumber = i + 1, imageUrl = img, referer = null) }
@@ -181,8 +181,8 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
     }
 
     private fun chapterId(entry: OpdsEntry): String? {
-        entry.pageStream?.let { return "p:${it.pageCount}:${it.href}" }
-        entry.manifest?.let { return "m:${it.href}" }
+        entry.pageStream?.let { return "p:${it.pageCount}:${server.toId(it.href)}" }
+        entry.manifest?.let { return "m:${server.toId(it.href)}" }
         return null
     }
 
@@ -195,7 +195,7 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
         val body = fetchText(url, mapOf("Accept" to ACCEPT_FEED))
         return withContext(Dispatchers.Default) {
             runCatching { OpdsParser.parseFeed(body, url) }
-                .getOrElse { throw ScraperException("$sourceName did not return an OPDS feed", it) }
+                .getOrElse { throw ScraperException("$sourceName did not return an OPDS feed", it, readable = true) }
         }
     }
 

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <cache-path name="apk_cache" path="." />
-    <external-files-path name="external_files" path="." />
-    <external-cache-path name="external_cache" path="." />
+    <!-- Only what another app is meant to receive, never the rest of the app's files. -->
+    <cache-path name="updates" path="updates/" />
+    <!-- The one reader page being shared (ui/screens/reader/PageExport.kt). -->
+    <cache-path name="shared" path="shared/" />
 </paths>
 

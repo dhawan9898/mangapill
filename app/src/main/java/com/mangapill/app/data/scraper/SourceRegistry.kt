@@ -33,6 +33,7 @@ object SourceRegistry {
         opds = servers.map { current[it] ?: OpdsScraper(it) }
         byId = all.associateBy { it.sourceId }
         OpdsAuthInterceptor.update(servers)
+        com.mangapill.app.data.ErrorReporter.personalHosts = servers.map { com.mangapill.app.data.opds.PersonalUrls.host(it.url) }.toSet()
     }
 
     operator fun get(id: String): BaseScraper? = byId[id]

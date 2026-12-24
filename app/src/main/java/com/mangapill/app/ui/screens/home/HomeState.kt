@@ -1,6 +1,13 @@
 package com.mangapill.app.ui.screens.home
 
+import android.app.Application
+import android.os.Bundle
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.core.os.bundleOf
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
+import com.mangapill.app.MangapillApp
 import androidx.compose.runtime.mutableStateMapOf
 import com.mangapill.app.data.repository.HomeRail
 
@@ -25,28 +32,46 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 
 /**
- * Home screen state. It is held above the NavHost so that going into a manga and coming back keeps the
- * query, filters, the selected source, the loaded rows and the scroll position.
+ * Holds [HomeState] while Android recreates the activity (dark mode, font size, folding, split screen),
+ * and across the app being closed in the background: what was searched for and where the lists stood.
+ */
+class HomeViewModel(app: Application, handle: SavedStateHandle) : AndroidViewModel(app) {
+    val state = HomeState((app as MangapillApp).repository, viewModelScope, handle.get<Bundle>(SAVED))
+
+    init {
+        handle.setSavedStateProvider(SAVED) { state.save() }
+    }
+
+    private companion object {
+        const val SAVED = "home"
+    }
+}
+
+/**
+ * Home and Search screen state. It is held above the NavHost so that going into a manga and coming back
+ * keeps the query, filters, the selected source, the loaded rows and the scroll position. [saved]: what
+ * [save] gave before the app was closed in the background.
  */
 @Stable
 class HomeState(
     private val repository: MangaRepository,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    saved: Bundle? = null
 ) {
     // ---- Inputs ---------------------------------------------------------------------------------
-    var query by mutableStateOf("")
+    var query by mutableStateOf(saved?.getString("query").orEmpty())
         private set
-    var type by mutableStateOf<String?>(null)
+    var type by mutableStateOf(saved?.getString("type"))
         private set
-    var status by mutableStateOf<String?>(null)
+    var status by mutableStateOf(saved?.getString("status"))
         private set
-    var genre by mutableStateOf<String?>(null)
+    var genre by mutableStateOf(saved?.getString("genre"))
         private set
     /** null = all enabled sources. */
-    var source by mutableStateOf<String?>(null)
+    var source by mutableStateOf(saved?.getString("source"))
         private set
     /** True once the user pressed search / "see all": the suggestion panel closes and the grid takes over. */
-    var submitted by mutableStateOf(false)
+    var submitted by mutableStateOf(saved?.getBoolean("submitted") == true)
         private set
 
     // ---- Search ---------------------------------------------------------------------------------
@@ -69,9 +94,54 @@ class HomeState(
     /** Genre slugs the reader reads most: their rails lead Home as "Because you like ...". */
     var favouriteGenres by mutableStateOf<List<String>>(emptyList())
         private set
-    val homeList = LazyListState()
+    val homeList = LazyListState(saved?.getInt("homeAt") ?: 0, saved?.getInt("homeOffset") ?: 0)
+
+    /** Home waits for the reader's own rows before it is first shown, or its position would be off by them. */
+    var waitForOwnRows by mutableStateOf(homeList.firstVisibleItemIndex > 0)
+        private set
+
+    fun ownRowsShown() { waitForOwnRows = false }
 
     val resultsGrid = LazyGridState()
+
+    /** Where the results stood when the app was closed; they have to be searched for again first. */
+    private var resultsAt: Pair<Int, Int>? = saved?.getInt("resultsAt")?.takeIf { it > 0 }?.let { it to saved.getInt("resultsOffset") }
+
+    fun save(): Bundle {
+        val waiting = resultsAt
+        return bundleOf(
+            "query" to query, "type" to type, "status" to status, "genre" to genre, "source" to source, "submitted" to submitted,
+            "homeAt" to homePosition(), "homeOffset" to homeList.firstVisibleItemScrollOffset,
+            "resultsAt" to (waiting?.first ?: resultsGrid.firstVisibleItemIndex),
+            "resultsOffset" to (waiting?.second ?: resultsGrid.firstVisibleItemScrollOffset)
+        )
+    }
+
+    /** Home's position without the rows that are worked out after it is shown: they push in above it. */
+    private fun homePosition(): Int {
+        val first = homeList.layoutInfo.visibleItemsInfo.firstOrNull()?.key
+        var at = homeList.firstVisibleItemIndex
+        if (newChapters.isNotEmpty() && first !in BEFORE_NEW_CHAPTERS) at--
+        if ((because?.items?.size ?: 0) >= MIN_BECAUSE && first !in BEFORE_NEW_CHAPTERS && first !in BEFORE_BECAUSE) at--
+        return at.coerceAtLeast(0)
+    }
+
+    /** Called when results were put on screen: goes back to where they stood, once there are enough. */
+    suspend fun restoreResultsPosition() {
+        val (index, offset) = resultsAt ?: return
+        val moved = resultsGrid.firstVisibleItemIndex > 0 || resultsGrid.firstVisibleItemScrollOffset > 0
+        // Still loading, or the search failed and can be tried again.
+        if (!moved && results.size < index && (searchPending || searchError != null)) return
+        resultsAt = null
+        if (!moved && results.isNotEmpty()) resultsGrid.scrollToItem(index.coerceAtMost(results.size), offset)
+    }
+
+    /** Another search starts at the top of its results. */
+    private fun newSearch(debounce: Boolean) {
+        resultsAt = null
+        runSearch(debounce)
+        scope.launch { resultsGrid.scrollToItem(0) }
+    }
 
     val filters: SearchFilters get() = SearchFilters(query.trim(), type, genre, status)
     val activeFilterCount: Int get() = listOfNotNull(type, status, genre).size
@@ -87,6 +157,8 @@ class HomeState(
         scope.launch { because = runCatching { repository.becauseYouRead(null) }.getOrNull() }
         scope.launch { favouriteGenres = runCatching { repository.favouriteGenres() }.getOrDefault(emptyList()) }
         refreshNewChapters()
+        // Restored after the app was closed in the background: the results are looked up again.
+        if (isSearching && searchJob == null) runSearch(debounce = false)
     }
 
     /** Re-checks the followed series for new chapters (start, pull to refresh, after reading). */
@@ -97,8 +169,11 @@ class HomeState(
     fun updateQuery(value: String) {
         query = value
         submitted = false
-        runSearch(debounce = true)
+        newSearch(debounce = true)
     }
+
+    /** Runs the current search again after it failed. */
+    fun retrySearch() = runSearch(debounce = false)
 
     fun submit() {
         submitted = true
@@ -109,23 +184,23 @@ class HomeState(
         query = text
         submitted = true
         repository.prefs.addRecentSearch(text)
-        runSearch(debounce = false)
+        newSearch(debounce = false)
     }
 
-    fun selectType(value: String?) { if (type != value) { type = value; runSearch(false) } }
-    fun selectStatus(value: String?) { if (status != value) { status = value; runSearch(false) } }
-    fun selectGenre(value: String?) { if (genre != value) { genre = value; runSearch(false) } }
+    fun selectType(value: String?) { if (type != value) { type = value; newSearch(false) } }
+    fun selectStatus(value: String?) { if (status != value) { status = value; newSearch(false) } }
+    fun selectGenre(value: String?) { if (genre != value) { genre = value; newSearch(false) } }
 
     fun clearFilters() {
         if (activeFilterCount == 0) return
         type = null; status = null; genre = null
-        runSearch(false)
+        newSearch(false)
     }
 
     fun selectSource(id: String?) {
         if (id == source) return
         source = id
-        runSearch(debounce = false)
+        newSearch(debounce = false)
     }
 
     /** Called when the user enables/disables sources in Settings. */
@@ -218,10 +293,11 @@ class HomeState(
         }
         val f = filters
         val src = source
+        // Pending from the first keystroke, so "No matches" cannot flash before the search starts.
+        searchPending = true
+        searchError = null
         searchJob = scope.launch {
             if (debounce) delay(300)
-            searchPending = true
-            searchError = null
             var first = true
             collectSafely(repository.searchStream(f, src)) { r ->
                 // Keep the previous results on screen until the new query has something to show.
@@ -249,8 +325,14 @@ class HomeState(
 
     private companion object {
         const val UNSET = "\u0000unset"
+        /** Rows of Home (their keys) above "New chapters", and those between it and "Because you read". */
+        val BEFORE_NEW_CHAPTERS = setOf<Any?>("header", "hero", "continue", "newchapters")
+        val BEFORE_BECAUSE = setOf<Any?>("peektip", "top10", "latest", "mylist", "because")
     }
 }
+
+/** "Because you read" is shown from this many titles on. */
+internal const val MIN_BECAUSE = 4
 
 sealed interface RailState {
     data object Loading : RailState

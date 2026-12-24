@@ -3,10 +3,17 @@ package com.mangapill.app.data.repository
 import com.mangapill.app.data.model.Chapter
 import com.mangapill.app.data.model.Manga
 
+private val BRACKETS = Regex("[(\\[{]([^)\\]}]*)[)\\]}]")
+private val LABELS = setOf(
+    "official", "official translation", "official english", "english", "en", "eng",
+    "manga", "manhwa", "manhua", "webtoon", "webcomic", "comic", "web comic"
+)
+
 /** Lower-case letters and digits only, so "Solo Leveling!" and "solo-leveling" compare equal. */
 internal fun normalizeTitle(title: String): String {
-    // "Solo Leveling (Official)" and "Solo Leveling [Manhwa]" are the same series as "Solo Leveling".
-    val bare = title.replace(Regex("[(\\[{][^)\\]}]*[)\\]}]"), " ")
+    // "Solo Leveling (Official)" and "Solo Leveling [Manhwa]" are the same series as "Solo Leveling";
+    // "One Piece (Official Colored)" is an edition of its own, so only known labels are dropped.
+    val bare = title.replace(BRACKETS) { if (it.groupValues[1].trim().lowercase() in LABELS) " " else it.value }
     val name = bare.lowercase().filter { it.isLetterOrDigit() }
     return name.ifEmpty { title.lowercase().filter { it.isLetterOrDigit() } }
 }

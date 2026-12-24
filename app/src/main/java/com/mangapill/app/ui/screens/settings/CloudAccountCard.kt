@@ -1,5 +1,10 @@
 package com.mangapill.app.ui.screens.settings
 
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.ui.text.input.VisualTransformation
+import com.mangapill.app.ui.theme.OledSurface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -111,7 +116,7 @@ fun AccountButton(cloud: CloudSync, modifier: Modifier = Modifier) {
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFF161622))
+                    .background(OledSurface)
                     .padding(20.dp)
             ) {
                 Column {
@@ -126,7 +131,7 @@ fun AccountButton(cloud: CloudSync, modifier: Modifier = Modifier) {
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        IconButton(onClick = { openDialog = false }, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { openDialog = false }) {
                             Icon(Icons.Outlined.Close, contentDescription = "Close", tint = TextMuted)
                         }
                     }
@@ -147,6 +152,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
     val scope = rememberCoroutineScope()
     var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var otpCode by rememberSaveable { mutableStateOf("") }
     var showOtp by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -172,7 +178,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = e.message ?: "Something went wrong. Try again."
+                message = com.mangapill.app.data.ErrorText.describeSync(e)
             } finally {
                 busy = false
             }
@@ -195,7 +201,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = e.message ?: "Verification failed. Check the code and try again."
+                message = com.mangapill.app.data.ErrorText.describeSync(e)
             } finally {
                 busy = false
             }
@@ -214,7 +220,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = e.message ?: "Could not resend code."
+                message = com.mangapill.app.data.ErrorText.describeSync(e)
             } finally {
                 busy = false
             }
@@ -234,6 +240,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
                     Text(
                         when {
                             status.email == null -> "Sign in to keep your reading progress, My List and settings the same on every device."
+                            status.otherAccountsLibrary -> "Not syncing yet"
                             status.syncing -> "Syncing…"
                             else -> syncedLabel(status.lastSyncedAt)
                         },
@@ -243,7 +250,9 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
             }
             Spacer(Modifier.height(12.dp))
 
-            if (status.email != null) {
+            if (status.email != null && status.otherAccountsLibrary) {
+                AccountChangeChoice(cloud, status.email.orEmpty())
+            } else if (status.email != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton(
                         "Sync now", { scope.launch { cloud.syncNow() } }, Modifier.weight(1f),
@@ -285,6 +294,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
                     fontSize = 12.sp,
                     modifier = Modifier
                         .clickable { showOtp = false; message = null }
+                        .minimumInteractiveComponentSize()
                         .padding(vertical = 4.dp)
                 )
             } else {
@@ -305,7 +315,16 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
                 OutlinedTextField(
                     value = password, onValueChange = { password = it }, singleLine = true,
                     placeholder = { Text("Password", color = TextMuted) },
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showPassword) "Hide password" else "Show password",
+                                tint = TextMuted
+                            )
+                        }
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), colors = colors
                 )
@@ -326,6 +345,7 @@ fun CloudAccountCard(cloud: CloudSync, inDialog: Boolean = false) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { showOtp = true; message = null }
+                        .minimumInteractiveComponentSize()
                         .padding(vertical = 4.dp)
                 )
             }
@@ -354,5 +374,34 @@ private fun syncedLabel(at: Long?): String {
         minutes < 1 -> "Synced just now"
         minutes < 60 -> "Synced $minutes min ago"
         else -> "Synced " + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(at))
+    }
+}
+
+/** Shown after signing in with a different account than the one this phone's library was synced with. */
+@Composable
+private fun AccountChangeChoice(cloud: CloudSync, email: String) {
+    // Not the card's scope: the answer must be carried out even if the window is closed right after.
+    val scope = remember { com.mangapill.app.data.appScope("account-change") }
+    var replacing by remember { mutableStateOf(false) }
+    fun choose(choice: com.mangapill.app.data.sync.AccountChange) { scope.launch { cloud.resolveAccountChange(choice) } }
+
+    if (replacing) {
+        com.mangapill.app.ui.components.ConfirmDialog(
+            title = "Replace this phone's library?",
+            message = "Reading history and My List on this phone are removed and the ones saved in $email take their place. Downloads stay.",
+            confirmLabel = "Replace",
+            onConfirm = { replacing = false; choose(com.mangapill.app.data.sync.AccountChange.REPLACE) },
+            onDismiss = { replacing = false }
+        )
+    }
+    Text(
+        "The library on this phone belongs to a different account. What should happen to it?",
+        color = TextPrimary, fontSize = 13.sp, lineHeight = 18.sp
+    )
+    Spacer(Modifier.height(10.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PillButton("Add it to this account", { choose(com.mangapill.app.data.sync.AccountChange.MERGE) }, Modifier.fillMaxWidth(), background = PurpleAccent, contentColor = Color.White)
+        PillButton("Use this account's library", { replacing = true }, Modifier.fillMaxWidth())
+        PillButton("Sign out", { scope.launch { cloud.signOut() } }, Modifier.fillMaxWidth(), icon = Icons.Outlined.Logout)
     }
 }

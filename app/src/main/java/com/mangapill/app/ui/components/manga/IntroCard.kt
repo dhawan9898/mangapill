@@ -1,5 +1,7 @@
 package com.mangapill.app.ui.components.manga
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -53,8 +55,9 @@ import androidx.compose.ui.unit.sp
 import com.mangapill.app.data.model.Chapter
 import com.mangapill.app.data.model.Manga
 import com.mangapill.app.data.model.MangaStatus
-import com.mangapill.app.data.model.ReadingHistory
 import com.mangapill.app.data.repository.MangaRepository
+import com.mangapill.app.data.repository.SeriesProgress
+import com.mangapill.app.data.repository.resumeTarget
 import com.mangapill.app.ui.components.MangaCover
 import com.mangapill.app.ui.components.RatingBadge
 import com.mangapill.app.ui.components.glass.GlassIconButton
@@ -62,8 +65,7 @@ import com.mangapill.app.ui.components.glass.PrimaryButton
 import com.mangapill.app.ui.components.glass.liquidGlass
 import com.mangapill.app.ui.components.shimmer
 import com.mangapill.app.ui.screens.details.formatChapterNumber
-import com.mangapill.app.ui.screens.details.pickStartChapter
-import com.mangapill.app.ui.theme.BlueStatus
+import com.mangapill.app.ui.screens.details.label
 import com.mangapill.app.ui.theme.EmeraldStatus
 import com.mangapill.app.ui.theme.PurpleAccent
 import com.mangapill.app.ui.theme.TextMuted
@@ -87,7 +89,7 @@ fun IntroCardSheet(
     val scope = rememberCoroutineScope()
     var details by remember(manga.key) { mutableStateOf(manga) }
     var chapters by remember(manga.key) { mutableStateOf<List<Chapter>?>(null) }
-    val progress by remember(manga.key) { repository.getReadingHistory(manga.sourceId, manga.id) }.collectAsState(initial = null)
+    val progress by remember(manga.key) { repository.seriesProgress(manga.sourceId, manga.id) }.collectAsState(initial = SeriesProgress.NONE)
     val bookmarked by remember(manga.key) { repository.isBookmarked(manga.sourceId, manga.id) }.collectAsState(initial = false)
 
     LaunchedEffect(manga.key) {
@@ -141,7 +143,7 @@ fun IntroCardSheet(
 fun IntroCard(
     manga: Manga,
     chapters: List<Chapter>?,
-    progress: ReadingHistory?,
+    progress: SeriesProgress,
     isBookmarked: Boolean,
     onBookmarkToggle: () -> Unit,
     onOpenDetails: () -> Unit,
@@ -217,21 +219,24 @@ fun IntroCard(
         }
 
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            val target = chapters?.let { pickStartChapter(it, progress?.chapterId) }
-            PrimaryButton(onClick = { target?.let(onChapter) }, enabled = target != null, modifier = Modifier.weight(1f)) {
+        val target = remember(chapters, progress) { chapters?.let { resumeTarget(it, progress) } }
+        val start: @Composable (Modifier) -> Unit = { m ->
+            PrimaryButton(onClick = { target?.let { onChapter(it.chapter) } }, enabled = target != null, modifier = m) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
                     when {
                         chapters == null -> "Loading…"
                         target == null -> "No chapters"
-                        progress != null -> "Resume Ch. ${formatChapterNumber(progress.chapterNumber)}"
-                        else -> "Start reading"
+                        else -> target.label
                     },
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+        val actions: @Composable () -> Unit = {
             GlassIconButton(
                 icon = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                 contentDescription = if (isBookmarked) "Remove from library" else "Add to library",
@@ -240,6 +245,17 @@ fun IntroCard(
             )
             GlassIconButton(icon = Icons.Default.Info, contentDescription = "Open details", onClick = onOpenDetails)
             onNotInterested?.let { GlassIconButton(icon = Icons.Outlined.ThumbDown, contentDescription = "Not interested: stop suggesting this", onClick = it) }
+        }
+        // On a narrow phone or with large text the main button gets a line of its own.
+        if (LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 360f) {
+            start(Modifier.fillMaxWidth())
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { actions() }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                start(Modifier.weight(1f))
+                actions()
+            }
         }
 
         Spacer(Modifier.height(18.dp))
@@ -250,11 +266,12 @@ fun IntroCard(
                 Box(Modifier.fillMaxWidth().padding(bottom = 6.dp).height(44.dp).clip(RoundedCornerShape(12.dp)).shimmer())
             }
         } else {
+            val readIds = remember(chapters, progress) { progress.readIds(chapters) }
             run {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (chapters.isEmpty()) Text("No chapters found on this source.", color = TextMuted, fontSize = 12.sp)
                     chapters.take(5).forEach { ch ->
-                        val read = progress != null && progress.chapterNumber >= ch.chapterNumber
+                        val read = ch.id in readIds
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -287,20 +304,20 @@ fun IntroCard(
 @Composable
 fun StatusTag(status: MangaStatus) {
     if (status == MangaStatus.UNKNOWN) return
+    // Solid, dark fills: the tag sits over cover art, where a tint disappears.
     val color = when (status) {
-        MangaStatus.ONGOING -> EmeraldStatus
-        MangaStatus.HIATUS -> Color(0xFFF59E0B)
-        else -> BlueStatus
+        MangaStatus.ONGOING -> Color(0xFF047857)
+        MangaStatus.HIATUS -> Color(0xFFB45309)
+        else -> Color(0xFF1D4ED8)
     }
     Text(
         status.name.lowercase().replaceFirstChar { it.uppercase() },
-        color = color,
+        color = Color.White,
         fontSize = 10.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier
             .clip(CircleShape)
-            .background(color.copy(alpha = 0.18f))
-            .border(1.dp, color.copy(alpha = 0.45f), CircleShape)
+            .background(color)
             .padding(horizontal = 8.dp, vertical = 3.dp)
     )
 }

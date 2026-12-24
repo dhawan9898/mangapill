@@ -1,5 +1,6 @@
 package com.mangapill.app.ui.screens.home
 
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.mangapill.app.ui.theme.OnImage
 import com.mangapill.app.ui.theme.TrackOff
 import com.mangapill.app.ui.theme.OledSurface
@@ -155,7 +156,7 @@ fun GlassSearchBar(
                     Icons.Default.Close,
                     contentDescription = "Clear search",
                     tint = TextSecondary,
-                    modifier = Modifier.size(22.dp).clip(CircleShape).clickable { onQueryChange("") }
+                    modifier = Modifier.size(48.dp).clip(CircleShape).clickable { onQueryChange("") }.padding(13.dp)
                 )
             }
         }
@@ -180,6 +181,9 @@ fun SuggestionsPanel(
     query: String,
     results: List<Manga>,
     pending: Boolean,
+    /** False while the text is too short to search for (one letter and no filter). */
+    searching: Boolean,
+    failed: Boolean,
     recents: List<String>,
     onPick: (Manga) -> Unit,
     onRecent: (String) -> Unit,
@@ -200,7 +204,7 @@ fun SuggestionsPanel(
         if (query.isBlank()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Recent searches", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Text("Clear", color = PurpleAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(onClick = onClearRecents))
+                Text("Clear", color = PurpleAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(onClick = onClearRecents).minimumInteractiveComponentSize())
             }
             recents.forEach { r ->
                 Row(
@@ -214,7 +218,7 @@ fun SuggestionsPanel(
                 }
             }
         } else {
-            SuggestionResults(query, results, pending, onPick, onSeeAll)
+            SuggestionResults(query, results, pending, searching, failed, onPick, onSeeAll)
         }
     }
 }
@@ -224,6 +228,8 @@ private fun SuggestionResults(
     query: String,
     results: List<Manga>,
     pending: Boolean,
+    searching: Boolean,
+    failed: Boolean,
     onPick: (Manga) -> Unit,
     onSeeAll: () -> Unit
 ) {
@@ -240,7 +246,11 @@ private fun SuggestionResults(
                 }
             } else {
                 Text(
-                    "No matches for \"${query.trim()}\"",
+                    when {
+                        !searching -> "Type at least 2 letters to search"
+                        failed -> "Couldn't search. Check your connection and try again."
+                        else -> "No matches for \"${query.trim()}\""
+                    },
                     color = TextSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(16.dp)
@@ -294,7 +304,7 @@ private fun highlight(text: String, query: String): AnnotatedString = buildAnnot
 // ---- Dashboard rows -----------------------------------------------------------------------------
 
 @Composable
-fun ContinueReadingRow(entries: List<HistoryEntry>, onContinue: (HistoryEntry) -> Unit) {
+fun ContinueReadingRow(entries: List<HistoryEntry>, onContinue: (HistoryEntry) -> Unit, onRead: (HistoryEntry) -> Unit) {
     Column {
         SectionHeader("Continue reading", subtitle = "Pick up right where you left off")
         LazyRow(
@@ -302,15 +312,15 @@ fun ContinueReadingRow(entries: List<HistoryEntry>, onContinue: (HistoryEntry) -
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(entries, key = { it.manga.key }) { e -> ContinueReadingCard(e) { onContinue(e) } }
+            items(entries, key = { it.manga.key }) { e -> ContinueReadingCard(e, { onContinue(e) }, { onRead(e) }) }
         }
     }
 }
 
 @Composable
-private fun ContinueReadingCard(entry: HistoryEntry, onClick: () -> Unit) {
+private fun ContinueReadingCard(entry: HistoryEntry, onClick: () -> Unit, onRead: () -> Unit) {
     val fraction = (entry.progress / 100f).coerceIn(0f, 1f)
-    LiquidGlassCard(Modifier.width(272.dp), cornerRadius = 20.dp, onClick = onClick) {
+    LiquidGlassCard(Modifier.width(300.dp), cornerRadius = 20.dp, onClick = onClick) {
         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(62.dp).height(90.dp).clip(RoundedCornerShape(12.dp))) {
                 MangaCover(entry.manga, Modifier.fillMaxSize())
@@ -326,7 +336,14 @@ private fun ContinueReadingCard(entry: HistoryEntry, onClick: () -> Unit) {
                 Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(TrackOff)) {
                     Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().clip(CircleShape).background(BrandGradient))
                 }
-                Text("${(fraction * 100).toInt()}% · Continue", color = TextMuted, fontSize = 11.sp)
+                Text("${(fraction * 100).toInt()}% read", color = TextMuted, fontSize = 11.sp)
+            }
+            // Straight into the chapter; the rest of the card opens the series.
+            Box(
+                Modifier.size(48.dp).clip(CircleShape).background(BrandGradient).clickable(onClick = onRead),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = "Continue reading ${entry.manga.title}", tint = Color.White)
             }
         }
     }
@@ -363,21 +380,27 @@ fun FilterSheet(state: HomeState, repository: MangaRepository, onDismiss: () -> 
                         "Reset",
                         color = PurpleAccent,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { state.clearFilters() }.padding(8.dp)
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { state.clearFilters() }.minimumInteractiveComponentSize().padding(8.dp)
                     )
                 }
             }
-            FilterGroup("Type", TYPE_OPTIONS, state.type, state::selectType)
-            FilterGroup("Status", STATUS_OPTIONS, state.status, state::selectStatus)
-            FilterGroup("Genre", listOf<Pair<String?, String>>(null to "All") + Genres.all.map { it.slug to it.name }, state.genre, state::selectGenre)
+            // The groups scroll; "Show results" stays in reach on small phones and in landscape.
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                FilterGroup("Type", TYPE_OPTIONS, state.type, state::selectType)
+                FilterGroup("Status", STATUS_OPTIONS, state.status, state::selectStatus)
+                FilterGroup("Genre", listOf<Pair<String?, String>>(null to "All") + Genres.all.map { it.slug to it.name }, state.genre, state::selectGenre)
 
-            val targets = repository.sourcesFor(state.filters, state.source)
-            Text(
-                if (targets.isEmpty()) "No results can match this combination of filters. Remove a filter to search again."
-                else "Searching every source that supports these filters",
-                color = if (targets.isEmpty()) PinkAccent else TextMuted,
-                fontSize = 12.sp
-            )
+                val targets = repository.sourcesFor(state.filters, state.source)
+                Text(
+                    if (targets.isEmpty()) "No results can match this combination of filters. Remove a filter to search again."
+                    else "Searching every source that supports these filters",
+                    color = if (targets.isEmpty()) PinkAccent else TextMuted,
+                    fontSize = 12.sp
+                )
+            }
             PrimaryButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                 Text("Show results", fontWeight = FontWeight.Bold)
             }

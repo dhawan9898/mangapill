@@ -40,8 +40,17 @@ jobs:
         run: chmod +x gradlew
 
       # ---- Pull requests: just prove it compiles ------------------------------------------------
-      - name: Run unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+      # detekt findings listed in config/detekt/baseline.xml are tolerated; new ones fail the build.
+      - name: Static analysis, unit tests and Android lint
+        run: ./gradlew detekt testDebugUnitTest lintDebug --continue --stacktrace
+
+      - name: Upload check reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-reports
+          path: app/build/reports/
+          if-no-files-found: ignore
 
       - name: Build debug APK (PR check)
         if: env.IS_RELEASE != 'true'

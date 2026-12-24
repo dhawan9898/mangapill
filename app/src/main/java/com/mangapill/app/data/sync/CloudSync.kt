@@ -26,8 +26,21 @@ data class CloudStatus(
     val email: String? = null,
     val syncing: Boolean = false,
     val lastSyncedAt: Long? = null,
-    val error: String? = null
+    val error: String? = null,
+    /**
+     * The library on this device was synced with another account: nothing is synced until the reader
+     * says what to do with it ([CloudSync.resolveAccountChange]) or signs out.
+     */
+    val otherAccountsLibrary: Boolean = false
 )
+
+/** What happens to the library on this device when a different account signs in. */
+enum class AccountChange {
+    /** Combine it with the new account's library. */
+    MERGE,
+    /** Put the new account's library in its place. */
+    REPLACE
+}
 
 /** Where the session and the last synced state are kept (SharedPreferences in the app). */
 interface KeyValueStore {
@@ -35,7 +48,8 @@ interface KeyValueStore {
     fun set(key: String, value: String?)
 }
 
-class CloudException(message: String, val status: Int = 0) : IOException(message)
+/** [forPeople]: the message says what the reader should do; otherwise it is the server's technical one. */
+class CloudException(message: String, val status: Int = 0, val forPeople: Boolean = status == 0) : IOException(message)
 
 /**
  * Sign-in and sync of reading history, My List and settings between devices.
@@ -43,7 +57,8 @@ class CloudException(message: String, val status: Int = 0) : IOException(message
  * The data lives in one Supabase table shared with AniStream and CineStream: a row per user, app
  * and collection, holding that collection as JSON. Row-level security lets a signed-in user reach
  * only their own rows, so the project's public key can ship in the app. A sync is pull -> merge
- * (see [CloudMerge]) -> push. Nothing here throws into the app: a failed sync leaves local data as
+ * (see [CloudMerge]) -> push. A row is only pushed over the version that was pulled: when another
+ * device got in between, the sync starts over with what that device wrote. Nothing here throws into the app: a failed sync leaves local data as
  * it was, shows in [status] and is retried on the next trigger.
  */
 class CloudSync(
@@ -56,7 +71,11 @@ class CloudSync(
     /** The app's current data, one entry per collection. */
     private val read: suspend () -> Map<String, Any?>,
     /** Replaces the app's data with the merged result. */
-    private val write: suspend (Map<String, Any?>) -> Unit
+    private val write: suspend (Map<String, Any?>) -> Unit,
+    /** Brings a collection stored by an older version (in the cloud, or as the last synced state) into today's form. */
+    private val upgrade: (kind: String, data: Any?) -> Any? = { _, data -> data },
+    /** Collections the rest does not depend on: a server that refuses one still syncs the others. */
+    private val optional: Set<String> = emptySet()
 ) {
     private val base = url.trimEnd('/')
     private val configured = base.startsWith("https://") && publicKey.length > 20
@@ -70,8 +89,13 @@ class CloudSync(
     @Volatile private var session: Session? = loadSession()
 
     private val _status = MutableStateFlow(
-        CloudStatus(configured, email = session?.email, lastSyncedAt = store.get(SYNCED)?.toLongOrNull())
+        CloudStatus(configured, email = session?.email, lastSyncedAt = store.get(SYNCED)?.toLongOrNull(), otherAccountsLibrary = store.get(ASKING) != null)
     )
+
+    init {
+        // Signed in before owners were remembered: the library belongs to that account.
+        if (store.get(OWNER) == null && store.get(SYNCED) != null) session?.let { store.set(OWNER, it.userId) }
+    }
     val status: StateFlow<CloudStatus> = _status
 
     /** The signed-in user's token while it is valid (error reports carry the account); else null. */
@@ -95,7 +119,10 @@ class CloudSync(
                 val o = runCatching { JSONObject(text) }.getOrNull()
                 val message = listOf("msg", "error_description", "message", "error")
                     .firstNotNullOfOrNull { k -> o?.optString(k, "")?.takeIf { it.isNotBlank() } }
-                throw CloudException(message ?: "Request failed (HTTP ${response.code})", response.code)
+                throw CloudException(
+                    message ?: "Request failed (HTTP ${response.code})", response.code,
+                    forPeople = message != null && response.code in 400..428 && path.startsWith("/auth/")
+                )
             }
             text
         }
@@ -131,7 +158,9 @@ class CloudSync(
         store.set(SESSION, null)
         store.set(BASE, null)
         store.set(SYNCED, null)
-        _status.update { it.copy(email = null, lastSyncedAt = null, syncing = false) }
+        store.set(ASKING, null)
+        store.set(REPLACING, null)
+        _status.update { it.copy(email = null, lastSyncedAt = null, syncing = false, otherAccountsLibrary = false) }
     }
 
     /** A token good for the next request, refreshed when it is about to run out. */
@@ -140,45 +169,123 @@ class CloudSync(
         if (current.expiresAt - System.currentTimeMillis() > 60_000) return current.accessToken
         try {
             val body = JSONObject().put("refresh_token", current.refreshToken)
-            return adopt(request("/auth/v1/token?grant_type=refresh_token", "POST", body))?.accessToken
+            val response = request("/auth/v1/token?grant_type=refresh_token", "POST", body)
+            // Signed out (or in as someone else) while waiting: the answer is for a session that is over.
+            if (session !== current) return null
+            return adopt(response)?.accessToken
         } catch (e: CloudException) {
+            if (session !== current) return null
             // The refresh token was revoked or expired: signed out. Anything else: try again later.
-            if (e.status == 400 || e.status == 401 || e.status == 403) forget()
+            if (e.status == 400 || e.status == 401 || e.status == 403) {
+                forget()
+                throw CloudException("You were signed out. Sign in again to keep syncing.")
+            }
             throw e
         }
     }
 
     // ---- sync ---------------------------------------------------------------------------------
 
+    private class Row(val data: Any?, val updatedAt: String?)
+
+    private suspend fun pull(bearer: String): Map<String, Row> {
+        val rows = JSONArray(request("/rest/v1/user_data?app=eq.${enc(app)}&select=kind,data,updated_at", token = bearer))
+        val out = HashMap<String, Row>()
+        for (i in 0 until rows.length()) rows.optJSONObject(i)?.let { row ->
+            out[row.optString("kind")] = Row(row.opt("data"), if (row.isNull("updated_at")) null else row.optString("updated_at"))
+        }
+        return out
+    }
+
+    /**
+     * Writes [changed], each row only if it is still the one in [remote]. False: another device wrote
+     * one of them since it was read. The rows written before that stay; merging again covers them.
+     */
+    private suspend fun push(changed: Map<String, Any?>, remote: Map<String, Row>, userId: String, bearer: String, refused: MutableSet<String>): Boolean {
+        for ((kind, value) in changed) {
+            val row = remote[kind]
+            // Nothing to say and no row yet: none is made.
+            if (kind in optional && row == null && (value as? JSONArray)?.length() == 0) continue
+            val written = try {
+                upload(kind, value, row, userId, bearer)
+            } catch (e: CloudException) {
+                if (kind !in optional || e.status !in 400..499 || e.status == 401 || e.status == 429) throw e
+                com.mangapill.app.data.ErrorReporter.report("sync", "The server refused $kind: ${e.message}", e)
+                refused += kind
+                continue
+            }
+            if ((runCatching { JSONArray(written).length() }.getOrDefault(0)) == 0) return false
+        }
+        return true
+    }
+
+    private suspend fun upload(kind: String, value: Any?, row: Row?, userId: String, bearer: String): String {
+        val answer = "return=representation"
+        val now = java.time.Instant.now().toString()
+        if (row == null) {
+            val body = JSONArray().put(JSONObject().put("user_id", userId).put("app", app).put("kind", kind).put("data", value).put("updated_at", now))
+            return request("/rest/v1/user_data?on_conflict=user_id,app,kind&select=kind", "POST", body, bearer, "resolution=ignore-duplicates,$answer")
+        }
+        val version = row.updatedAt?.let { "eq.${enc(it)}" } ?: "is.null"
+        return request(
+            "/rest/v1/user_data?user_id=eq.${enc(userId)}&app=eq.${enc(app)}&kind=eq.${enc(kind)}&updated_at=$version&select=kind",
+            "PATCH", JSONObject().put("data", value).put("updated_at", now), bearer, answer
+        )
+    }
+
+    private fun enc(text: String): String = URLEncoder.encode(text, "UTF-8")
+
     private suspend fun runSync() {
         val bearer = token() ?: return
         val userId = session?.userId ?: return
-        val rows = JSONArray(request("/rest/v1/user_data?app=eq.${URLEncoder.encode(app, "UTF-8")}&select=kind,data", token = bearer))
-        val remote = HashMap<String, Any?>()
-        for (i in 0 until rows.length()) rows.optJSONObject(i)?.let { remote[it.optString("kind")] = it.opt("data") }
-
-        val local = read()
+        // The reader chose to put this account's library in place of the one on the device.
+        val replacing = store.get(REPLACING) == userId
         val known = runCatching { JSONObject(store.get(BASE) ?: "{}") }.getOrNull()
         val baseState = known?.takeIf { it.optString("user") == userId }?.optJSONObject("state") ?: JSONObject()
-        val merged = LinkedHashMap<String, Any?>()
-        for ((kind, spec) in collections) merged[kind] = CloudMerge.merge(spec, baseState.opt(kind), local[kind], remote[kind])
 
-        if (merged.any { (kind, value) -> CloudMerge.canonical(value) != CloudMerge.canonical(local[kind]) }) {
-            applying = true
-            try { write(merged) } finally { applying = false }
-        }
-        val changed = merged.filter { (kind, value) -> value != null && CloudMerge.canonical(value) != CloudMerge.canonical(remote[kind]) }
-        if (changed.isNotEmpty()) {
-            val now = java.time.Instant.now().toString()
-            val body = JSONArray()
-            for ((kind, value) in changed) {
-                body.put(JSONObject().put("user_id", userId).put("app", app).put("kind", kind).put("data", value).put("updated_at", now))
+        var local: Map<String, Any?>
+        var merged: Map<String, Any?>
+        var attempt = 0
+        val refused = HashSet<String>()
+        while (true) {
+            val remote = pull(bearer)
+            local = read().let { data ->
+                if (!replacing) data else data.mapValues { (kind, value) ->
+                    when (collections[kind]) {
+                        is CollectionSpec.Records -> JSONArray()
+                        is CollectionSpec.Lookup -> JSONObject()
+                        else -> value
+                    }
+                }
             }
-            request("/rest/v1/user_data?on_conflict=user_id,app,kind", "POST", body, bearer, "resolution=merge-duplicates,return=minimal")
+            merged = collections.entries.associate { (kind, spec) ->
+                kind to CloudMerge.merge(spec, upgrade(kind, baseState.opt(kind)), local[kind], upgrade(kind, remote[kind]?.data))
+            }
+            // Compared with the row as it is stored, so one an older version wrote is rewritten.
+            val changed = merged.filter { (kind, value) -> value != null && CloudMerge.canonical(value) != CloudMerge.canonical(remote[kind]?.data) }
+            if (push(changed, remote, userId, bearer, refused)) break
+            if (++attempt >= MAX_ATTEMPTS) throw CloudException("Another device is syncing right now. This one will try again soon.")
+            delay(150L * attempt + kotlin.random.Random.nextLong(200))
+        }
+
+        // Signed out or switched account meanwhile: this is no longer what the device should hold.
+        if (session?.userId != userId) return
+        // What was read here while the upload ran is merged in rather than overwritten.
+        val current = read()
+        val result = if (replacing) merged else merged.mapValues { (kind, value) ->
+            if (CloudMerge.canonical(current[kind]) == CloudMerge.canonical(local[kind])) value
+            else CloudMerge.merge(collections.getValue(kind), local[kind], current[kind], value)
+        }
+        if (result.any { (kind, value) -> CloudMerge.canonical(value) != CloudMerge.canonical(current[kind]) }) {
+            applying = true
+            try { write(result) } finally { applying = false }
         }
         val state = JSONObject()
-        for ((kind, value) in merged) if (value != null) state.put(kind, value)
+        // What the server refused was never agreed on.
+        for ((kind, value) in merged) if (value != null && kind !in refused) state.put(kind, value)
         store.set(BASE, JSONObject().put("user", userId).put("state", state).toString())
+        store.set(OWNER, userId)
+        store.set(REPLACING, null)
         val at = System.currentTimeMillis()
         store.set(SYNCED, at.toString())
         _status.update { it.copy(lastSyncedAt = at, error = null) }
@@ -188,13 +295,14 @@ class CloudSync(
     suspend fun syncNow() {
         if (!configured || session == null) return
         lock.withLock {
+            if (session == null || store.get(ASKING) != null) return
             _status.update { it.copy(syncing = true) }
             try {
                 runSync()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _status.update { it.copy(error = e.message ?: "Sync failed") }
+                _status.update { it.copy(error = com.mangapill.app.data.ErrorText.describeSync(e)) }
                 com.mangapill.app.data.ErrorReporter.report("sync", e.message ?: "Sync failed", e)
             } finally {
                 _status.update { it.copy(syncing = false) }
@@ -204,7 +312,7 @@ class CloudSync(
 
     /** Call when local data changed: syncs a few seconds later, once, however many changes arrive. */
     fun schedule(delayMs: Long = DEBOUNCE_MS) {
-        if (!configured || session == null || applying) return
+        if (!configured || session == null || applying || store.get(ASKING) != null) return
         pending?.cancel()
         pending = scope.launch {
             delay(delayMs)
@@ -214,11 +322,40 @@ class CloudSync(
 
     // ---- account ------------------------------------------------------------------------------
 
+    /** After a sign-in: asks first when the library here belongs to another account, otherwise syncs. */
+    private suspend fun begin(signedIn: Session) {
+        lock.withLock {
+            val owner = store.get(OWNER)
+            val foreign = owner != null && owner != signedIn.userId && read().any { (kind, value) ->
+                when (collections[kind]) {
+                    is CollectionSpec.Records -> (value as? JSONArray)?.length() ?: 0
+                    is CollectionSpec.Lookup -> (value as? JSONObject)?.length() ?: 0
+                    else -> 0
+                } > 0
+            }
+            store.set(ASKING, if (foreign) signedIn.userId else null)
+            store.set(REPLACING, null)
+            _status.update { it.copy(otherAccountsLibrary = foreign) }
+        }
+        syncNow()
+    }
+
+    /** The answer to [CloudStatus.otherAccountsLibrary]; syncs right after. */
+    suspend fun resolveAccountChange(choice: AccountChange) {
+        lock.withLock {
+            val userId = store.get(ASKING) ?: return
+            if (choice == AccountChange.REPLACE) store.set(REPLACING, userId) else store.set(OWNER, userId)
+            store.set(ASKING, null)
+            _status.update { it.copy(otherAccountsLibrary = false) }
+        }
+        syncNow()
+    }
+
     /** Throws [CloudException] with a message for the user when the sign-in is refused. */
     suspend fun signIn(email: String, password: String) {
         val body = JSONObject().put("email", email.trim()).put("password", password)
-        adopt(request("/auth/v1/token?grant_type=password", "POST", body)) ?: throw CloudException("Sign-in failed")
-        syncNow()
+        val signedIn = adopt(request("/auth/v1/token?grant_type=password", "POST", body)) ?: throw CloudException("Sign-in failed. Try again.")
+        begin(signedIn)
     }
 
     /** Creates the account. True: a confirmation email was sent; sign in after opening it. */
@@ -233,8 +370,7 @@ class CloudSync(
         if (identities != null && identities.length() == 0) {
             throw CloudException("This email already has an account. Sign in with its password instead.")
         }
-        if (adopt(response) == null) return true
-        syncNow()
+        begin(adopt(response) ?: return true)
         return false
     }
 
@@ -255,8 +391,7 @@ class CloudSync(
         } catch (_: Exception) {
             request("/auth/v1/verify", "POST", bodyEmail)
         }
-        adopt(res) ?: throw CloudException("Verification failed. Invalid or expired code.")
-        syncNow()
+        begin(adopt(res) ?: throw CloudException("Verification failed. Invalid or expired code."))
     }
 
     /** Resends the signup confirmation email / code. */
@@ -265,11 +400,19 @@ class CloudSync(
         request("/auth/v1/resend", "POST", body)
     }
 
-    private companion object {
+    companion object {
+        /** Holds the tokens: a store should keep this entry encrypted. */
         const val SESSION = "cloud_session"
-        const val BASE = "cloud_base"
-        const val SYNCED = "cloud_synced_at"
-        const val DEBOUNCE_MS = 4_000L
-        val JSON_TYPE = "application/json".toMediaType()
+        private const val BASE = "cloud_base"
+        private const val SYNCED = "cloud_synced_at"
+        private const val DEBOUNCE_MS = 4_000L
+        /** The account the library on this device was last synced with; kept after signing out. */
+        private const val OWNER = "cloud_owner"
+        /** The account waiting for an answer about another account's library. */
+        private const val ASKING = "cloud_asking"
+        /** The account whose library is to replace the one on this device. */
+        private const val REPLACING = "cloud_replacing"
+        private const val MAX_ATTEMPTS = 5
+        private val JSON_TYPE = "application/json".toMediaType()
     }
 }

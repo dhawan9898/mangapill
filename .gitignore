@@ -14,3 +14,6 @@ local.properties
 *.jks
 *.p12
 *.keystore
+
+# Claude Code personal settings
+.claude/settings.local.json

@@ -1,5 +1,8 @@
 package com.mangapill.app.ui.screens.settings
 
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.outlined.RestartAlt
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -89,6 +92,7 @@ fun SettingsScreen(repository: MangaRepository) {
     var problems by remember { mutableStateOf(com.mangapill.app.data.ErrorReporter.recentProblems()) }
     val notInterested by prefs.notInterested.collectAsState()
     val readerMode by prefs.readerMode.collectAsState()
+    val seriesModes by prefs.seriesReaderModes.collectAsState()
     val keepScreenOn by prefs.keepScreenOn.collectAsState()
     val tapToTurn by prefs.tapToTurn.collectAsState()
     val recents by prefs.recentSearches.collectAsState()
@@ -121,7 +125,8 @@ fun SettingsScreen(repository: MangaRepository) {
     var updateProgress by remember { mutableStateOf<Float?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    // Centred and capped on tablets and in landscape, instead of rows stretched edge to edge.
+    Column(Modifier.fillMaxSize().statusBarsPadding().wrapContentWidth().widthIn(max = 640.dp)) {
         ScreenHeader(
             "Settings",
             trailing = {
@@ -170,7 +175,7 @@ fun SettingsScreen(repository: MangaRepository) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Reading mode", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        "Every chapter opens this way. You can also switch from the reader's top bar.",
+                        "Series open this way unless you switched their mode in the reader, which is remembered for that series.",
                         color = TextSecondary,
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
@@ -180,6 +185,16 @@ fun SettingsScreen(repository: MangaRepository) {
                         options = ReaderMode.entries.map { it.label },
                         selectedIndex = readerMode.ordinal,
                         onSelect = { prefs.setReaderMode(ReaderMode.entries[it]) }
+                    )
+                }
+                if (seriesModes.isNotEmpty()) {
+                    CardDivider()
+                    ActionRow(
+                        Icons.Outlined.RestartAlt,
+                        "Use this mode for every series",
+                        "Forgets the modes remembered for single series.",
+                        onClick = prefs::clearSeriesReaderModes,
+                        trailing = "${seriesModes.size}"
                     )
                 }
                 CardDivider()
@@ -214,6 +229,10 @@ fun SettingsScreen(repository: MangaRepository) {
                     onClick = null
                 )
             }
+
+            Spacer(Modifier.height(26.dp))
+            SectionLabel("New chapters")
+            NewChapterSettings(repository)
 
             Spacer(Modifier.height(26.dp))
             SectionLabel("Sources")
@@ -254,6 +273,10 @@ fun SettingsScreen(repository: MangaRepository) {
                     )
                 }
             }
+
+            Spacer(Modifier.height(26.dp))
+            SectionLabel("Backup")
+            BackupSettings(repository)
 
             Spacer(Modifier.height(26.dp))
             SectionLabel("Data")
@@ -352,7 +375,7 @@ fun SettingsScreen(repository: MangaRepository) {
                                 updateInfo = info
                                 if (info == null) updateStatus = "Mangapill is up to date."
                             } catch (e: Exception) {
-                                updateStatus = "Could not check for updates: ${e.message ?: "network error"}"
+                                updateStatus = "Could not check for updates: ${com.mangapill.app.data.ErrorText.describeUpdate(e)}"
                                 com.mangapill.app.data.ErrorReporter.report("update", "Update check failed: ${e.message}", e)
                             } finally {
                                 updateChecking = false
@@ -398,7 +421,7 @@ fun SettingsScreen(repository: MangaRepository) {
                                             updateProgress = pct
                                         }
                                         if (res.isFailure) {
-                                            updateStatus = "Update failed: ${res.exceptionOrNull()?.message ?: "error"}"
+                                            updateStatus = "Update failed: ${com.mangapill.app.data.ErrorText.describeUpdate(res.exceptionOrNull())}"
                                             com.mangapill.app.data.ErrorReporter.report("update", "Update failed: ${res.exceptionOrNull()?.message}", res.exceptionOrNull())
                                         } else {
                                             updateStatus = "Update downloaded. Opening the installer…"

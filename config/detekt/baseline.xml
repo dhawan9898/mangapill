@@ -1,0 +1,19 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues></ManuallySuppressedIssues>
+  <CurrentIssues>
+    <ID>ImplicitDefaultLocale:Common.kt$String.format("%.1f", rating)</ID>
+    <ID>SpreadOperator:AppDatabase.kt$AppDatabase.Companion$(*MIGRATIONS)</ID>
+    <ID>SwallowedException:CrossApp.kt$CrossApp$e: ActivityNotFoundException</ID>
+    <ID>SwallowedException:MangaRepository.kt$MangaRepository$e: Exception</ID>
+    <ID>SwallowedException:MangaRepository.kt$MangaRepository$e: TimeoutCancellationException</ID>
+    <ID>TooGenericExceptionCaught:ChapterDownloads.kt$ChapterDownloads$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:CloudAccountCard.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:CloudSync.kt$CloudSync$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:DualModeReaderScreen.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:HomeState.kt$HomeState$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:MangaRepository.kt$MangaRepository$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:OpdsServersCard.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:SettingsScreen.kt$e: Exception</ID>
+  </CurrentIssues>
+</SmellBaseline>

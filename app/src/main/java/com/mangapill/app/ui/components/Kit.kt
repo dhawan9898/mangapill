@@ -1,5 +1,8 @@
 package com.mangapill.app.ui.components
 
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -40,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -73,15 +77,17 @@ import com.mangapill.app.ui.theme.TrackOff
 
 /** "MANGA" in brand red, "PILL" in white - the same two-tone wordmark as ANISTREAM / CINESTREAM. */
 @Composable
-fun Wordmark(modifier: Modifier = Modifier) {
+fun Wordmark(modifier: Modifier = Modifier, fontSize: TextUnit = 26.sp) {
     Text(
         buildAnnotatedString {
             withStyle(SpanStyle(color = PurpleAccent)) { append("MANGA") }
             withStyle(SpanStyle(color = TextPrimary)) { append("PILL") }
         },
-        fontSize = 26.sp,
+        fontSize = fontSize,
         fontWeight = FontWeight.Black,
         letterSpacing = (-0.5).sp,
+        maxLines = 1,
+        softWrap = false,
         modifier = modifier.semantics { contentDescription = "Mangapill" }
     )
 }
@@ -182,7 +188,7 @@ fun ToggleRow(icon: ImageVector, label: String, description: String, checked: Bo
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(role = Role.Switch) {
+            .toggleable(value = checked, role = Role.Switch) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onChange(!checked)
             }
@@ -266,6 +272,10 @@ fun SegmentedControl(
                 .background(SelectFill)
                 .border(1.dp, SelectBorder, RoundedCornerShape(12.dp))
         )
+        // Four or more on a narrow phone: the text stops growing with the font size and the count
+        // badges go, so that every name stays whole.
+        val narrow = options.size > 3 && segment < 88.dp
+        val labelSize = if (narrow) with(LocalDensity.current) { minOf(13.sp.toDp(), 11.5.dp).toSp() } else 13.sp
         Row(Modifier.fillMaxWidth().fillMaxHeight()) {
             options.forEachIndexed { i, label ->
                 val selected = i == selectedIndex
@@ -275,7 +285,8 @@ fun SegmentedControl(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable(
+                        .selectable(
+                            selected = selected,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             role = Role.Tab
@@ -291,12 +302,12 @@ fun SegmentedControl(
                     Text(
                         label,
                         color = color,
-                        fontSize = 13.sp,
+                        fontSize = labelSize,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    counts.getOrNull(i)?.takeIf { it > 0 }?.let { n ->
+                    counts.getOrNull(i)?.takeIf { it > 0 && !narrow }?.let { n ->
                         Spacer(Modifier.width(6.dp))
                         Text(
                             if (n > 99) "99+" else "$n",

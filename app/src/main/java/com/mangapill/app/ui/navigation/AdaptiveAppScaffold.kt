@@ -1,5 +1,6 @@
 package com.mangapill.app.ui.navigation
 
+import androidx.compose.foundation.selection.selectable
 import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -242,7 +243,7 @@ private fun GlassRail(currentRoute: String?, onSelect: (NavigationDestination) -
                     .fillMaxWidth()
                     .clip(shape)
                     .then(if (selected) Modifier.background(SelectFill, shape).border(1.dp, SelectBorder, shape) else Modifier)
-                    .clickable(role = Role.Tab) { onSelect(d) }
+                    .selectable(selected = selected, role = Role.Tab) { onSelect(d) }
                     .padding(vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
