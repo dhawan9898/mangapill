@@ -69,10 +69,15 @@ data class SourceResults(
     /** Sources still loading. */
     val pending: Int,
     /** "Source: reason" for every source that failed or timed out. */
-    val failures: List<String>
+    val failures: List<String>,
+    /** Ids of the sources whose titles are in [items]: those that can be asked for a further page. */
+    val answered: List<String> = emptyList()
 ) {
     val done: Boolean get() = pending == 0
 }
+
+/** One further page of each source asked. A source that failed is not in [bySource]. */
+data class MorePages(val bySource: Map<String, List<Manga>>, val failures: List<String>)
 
 data class Recommendation(val seed: Manga, val genre: String, val items: List<Manga>)
 
@@ -166,7 +171,7 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
     ): Flow<SourceResults> = channelFlow {
         if (!force) {
             cacheGet<List<Manga>>(cacheKey, ttlMs)?.let {
-                send(SourceResults(it, 0, emptyList()))
+                send(SourceResults(it, 0, emptyList(), cacheGet<List<String>>("$cacheKey#sources", ttlMs).orEmpty()))
                 return@channelFlow
             }
         }
@@ -220,11 +225,14 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
                     // leave the app empty for minutes after it comes back.
                     if (unreached == healthy.size) healthy.forEach { cooldown.remove(it.sourceId) }
                     val merged = interleave(healthy.mapNotNull { answered[it.sourceId] })
-                    send(SourceResults(merged, pending, failures.toList()))
+                    send(SourceResults(merged, pending, failures.toList(), answered.keys.toList()))
                     if (pending == 0 && answered.isNotEmpty()) {
                         // A partial answer (a source failed or timed out) is shown but not cached, so the
                         // next identical search asks again instead of repeating the gap for minutes.
-                        if (failures.isEmpty() && merged.isNotEmpty()) cachePut(cacheKey, merged)
+                        if (failures.isEmpty() && merged.isNotEmpty()) {
+                            cachePut("$cacheKey#sources", answered.keys.toList())
+                            cachePut(cacheKey, merged)
+                        }
                         persist(merged)
                     }
                 }
@@ -242,6 +250,46 @@ class MangaRepository(internal val db: AppDatabase, val prefs: AppPrefs, val dow
         val f = filters.copy(query = filters.query.trim())
         val key = "search:${modeKey(sourceId)}:${f.query.lowercase()}:${f.type}:${f.status}:${f.genre}"
         return gather(key, 5 * 60_000L, false, sourcesFor(f, sourceId), sourceId != null) { it.search(f) }
+    }
+
+    /**
+     * Further results of the search for [filters]: page [pages]\[id] of each source in it. A failed
+     * page does not put its source on the cooldown: the source did answer the search itself.
+     */
+    suspend fun searchMore(filters: SearchFilters, pages: Map<String, Int>): MorePages = coroutineScope {
+        val f = filters.copy(query = filters.query.trim())
+        val asked = pages.mapNotNull { (id, page) -> SourceRegistry[id]?.let { it to page } }
+        val budget = if (asked.size == 1) SINGLE_SOURCE_TIMEOUT_MS else MULTI_SOURCE_TIMEOUT_MS
+        val outcomes = asked.map { (source, page) ->
+            async {
+                val startedAt = System.currentTimeMillis()
+                val outcome: Result<List<Manga>> = try {
+                    Result.success(withTimeout(budget) { source.searchPage(f, page) })
+                } catch (e: TimeoutCancellationException) {
+                    Result.failure(IOException("timed out"))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+                if (outcome.isSuccess || isOnline()) {
+                    recordSource(source.sourceId, outcome.isSuccess, System.currentTimeMillis() - startedAt)
+                }
+                source to outcome
+            }
+        }.awaitAll()
+        val found = LinkedHashMap<String, List<Manga>>()
+        val failures = ArrayList<String>()
+        for ((source, outcome) in outcomes) {
+            outcome.onSuccess { found[source.sourceId] = it }.onFailure {
+                failures += com.mangapill.app.data.ErrorText.describe(it)
+                if (it !is ScraperException) {
+                    com.mangapill.app.data.ErrorReporter.report("source", "${source.sourceName}: ${it.message ?: it.javaClass.simpleName}", it, mapOf("source" to source.sourceId))
+                }
+            }
+        }
+        persist(interleave(found.values.toList()))
+        MorePages(found, failures)
     }
 
     fun trendingStream(sourceId: String? = null, force: Boolean = false): Flow<SourceResults> =

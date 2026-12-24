@@ -81,6 +81,13 @@ abstract class BaseScraper {
     // ---- Source API -----------------------------------------------------------------------------
 
     abstract suspend fun search(filters: SearchFilters): List<Manga>
+    /**
+     * Page [page] (from 1) of [search]; empty once there is nothing further. A source that hands over
+     * everything at once keeps this default.
+     */
+    open suspend fun searchPage(filters: SearchFilters, page: Int): List<Manga> =
+        if (page <= 1) search(filters) else emptyList()
+
     abstract suspend fun getPopular(): List<Manga>
     abstract suspend fun getLatestUpdates(): List<Manga>
     abstract suspend fun getMangaDetails(sourceMangaId: String): Manga
@@ -114,7 +121,9 @@ abstract class BaseScraper {
     protected suspend fun fetchText(
         url: String,
         headers: Map<String, String> = emptyMap(),
-        form: Map<String, String>? = null
+        form: Map<String, String>? = null,
+        /** A page past the last one of a list: 404 is its end, not a failure. */
+        missingIsEmpty: Boolean = false
     ): String {
         val fullUrl = absolute(url)
         // A malformed address (a scraped href, a typo in an OPDS server URL) makes OkHttp throw
@@ -164,6 +173,7 @@ abstract class BaseScraper {
                 return body
             } catch (e: HttpFailure) {
                 lastError = e
+                if (e.code == 404 && missingIsEmpty) return ""
                 if (e.code in 400..499 && e.code != 429) {
                     com.mangapill.app.data.ErrorReporter.report(
                         "source", "$sourceName: ${e.message ?: "HTTP ${e.code}"}", e, mapOf("source" to sourceId, "url" to fullUrl, "status" to e.code)
@@ -213,9 +223,9 @@ abstract class BaseScraper {
         return withContext(Dispatchers.Default) { Jsoup.parse(html, fullUrl) }
     }
 
-    protected suspend fun fetchDocument(url: String, form: Map<String, String>? = null): Document {
+    protected suspend fun fetchDocument(url: String, form: Map<String, String>? = null, missingIsEmpty: Boolean = false): Document {
         val fullUrl = absolute(url)
-        val html = fetchText(fullUrl, form = form)
+        val html = fetchText(fullUrl, form = form, missingIsEmpty = missingIsEmpty)
         // Parse against the real URL so relative links resolve correctly even on other domains.
         return withContext(Dispatchers.Default) { Jsoup.parse(html, fullUrl) }
     }

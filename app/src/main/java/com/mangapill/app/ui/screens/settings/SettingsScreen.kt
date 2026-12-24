@@ -41,6 +41,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -119,11 +120,25 @@ fun SettingsScreen(repository: MangaRepository) {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
     }
 
-    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    val appUpdates = (context.applicationContext as com.mangapill.app.MangapillApp).appUpdates
+    // Found by the daily check or by the button below; shown at the top until it is installed.
+    val updateInfo by appUpdates.available.collectAsState()
+    val autoUpdates by appUpdates.automatic.collectAsState()
     var updateChecking by remember { mutableStateOf(false) }
     var updateDownloading by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableStateOf<Float?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
+
+    val scroll = rememberScrollState()
+    // Once per release: coming back to Settings keeps the place.
+    var broughtUp by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(updateInfo?.version) {
+        val version = updateInfo?.version ?: return@LaunchedEffect
+        if (version != broughtUp) {
+            broughtUp = version
+            scroll.scrollTo(0)
+        }
+    }
 
     // Centred and capped on tablets and in landscape, instead of rows stretched edge to edge.
     Column(Modifier.fillMaxSize().statusBarsPadding().wrapContentWidth().widthIn(max = 640.dp)) {
@@ -136,11 +151,71 @@ fun SettingsScreen(repository: MangaRepository) {
         Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = 16.dp)
                 .padding(top = 18.dp, bottom = bottomContentPadding()),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
+            // A release found: offered first, where the Home notice leads.
+            updateInfo?.let { info ->
+                SettingsCard {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Version ${info.version}", color = PurpleAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            if (info.publishedAt != null) {
+                                Text(info.publishedAt.substringBefore("T"), color = TextMuted, fontSize = 11.sp)
+                            }
+                        }
+                        if (info.releaseNotes.isNotBlank()) {
+                            Text(info.releaseNotes, color = TextSecondary, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(vertical = 6.dp))
+                        }
+                        updateProgress?.let { pct ->
+                            LinearProgressIndicator(
+                                progress = { pct },
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                color = PurpleAccent,
+                                trackColor = Color.White.copy(alpha = 0.2f)
+                            )
+                            Text("Downloading: ${(pct * 100).toInt()}%", color = TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                        updateStatus?.takeIf { it.startsWith("Update") }?.let {
+                            Text(it, color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        PillButton(
+                            label = if (updateDownloading) "Downloading…" else "Download & install",
+                            onClick = {
+                                if (!updateDownloading) {
+                                    scope.launch {
+                                        updateDownloading = true
+                                        updateProgress = 0f
+                                        val res = AppUpdateService.downloadAndInstallApk(context, info.apkUrl, info.size) { pct ->
+                                            updateProgress = pct
+                                        }
+                                        if (res.isFailure) {
+                                            updateStatus = "Update failed: ${com.mangapill.app.data.ErrorText.describeUpdate(res.exceptionOrNull())}"
+                                            com.mangapill.app.data.ErrorReporter.report("update", "Update failed: ${res.exceptionOrNull()?.message}", res.exceptionOrNull())
+                                        } else {
+                                            updateStatus = "Update downloaded. Opening the installer…"
+                                        }
+                                        updateDownloading = false
+                                        updateProgress = null
+                                    }
+                                }
+                            },
+                            icon = Icons.Outlined.CloudDownload,
+                            background = PurpleAccent,
+                            contentColor = Color.White,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                Spacer(Modifier.height(26.dp))
+            }
             SectionLabel("Appearance")
             SettingsCard {
                 Column(Modifier.padding(16.dp)) {
@@ -372,7 +447,7 @@ fun SettingsScreen(repository: MangaRepository) {
                             updateStatus = null
                             try {
                                 val info = AppUpdateService.checkForUpdate("dhawan9898/mangapill", version)
-                                updateInfo = info
+                                appUpdates.record(info)
                                 if (info == null) updateStatus = "Mangapill is up to date."
                             } catch (e: Exception) {
                                 updateStatus = "Could not check for updates: ${com.mangapill.app.data.ErrorText.describeUpdate(e)}"
@@ -384,61 +459,15 @@ fun SettingsScreen(repository: MangaRepository) {
                     }),
                     trailing = updateInfo?.let { "v${it.version} available" }
                 )
-                updateInfo?.let { info ->
-                    CardDivider()
-                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Version ${info.version}", color = PurpleAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            if (info.publishedAt != null) {
-                                Text(info.publishedAt.substringBefore("T"), color = TextMuted, fontSize = 11.sp)
-                            }
-                        }
-                        if (info.releaseNotes.isNotBlank()) {
-                            Text(info.releaseNotes, color = TextSecondary, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(vertical = 6.dp))
-                        }
-                        updateProgress?.let { pct ->
-                            LinearProgressIndicator(
-                                progress = { pct },
-                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(4.dp).clip(RoundedCornerShape(2.dp)),
-                                color = PurpleAccent,
-                                trackColor = Color.White.copy(alpha = 0.2f)
-                            )
-                            Text("Downloading: ${(pct * 100).toInt()}%", color = TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        PillButton(
-                            label = if (updateDownloading) "Downloading…" else "Download & install",
-                            onClick = {
-                                if (!updateDownloading) {
-                                    scope.launch {
-                                        updateDownloading = true
-                                        updateProgress = 0f
-                                        val res = AppUpdateService.downloadAndInstallApk(context, info.apkUrl, info.size) { pct ->
-                                            updateProgress = pct
-                                        }
-                                        if (res.isFailure) {
-                                            updateStatus = "Update failed: ${com.mangapill.app.data.ErrorText.describeUpdate(res.exceptionOrNull())}"
-                                            com.mangapill.app.data.ErrorReporter.report("update", "Update failed: ${res.exceptionOrNull()?.message}", res.exceptionOrNull())
-                                        } else {
-                                            updateStatus = "Update downloaded. Opening the installer…"
-                                        }
-                                        updateDownloading = false
-                                        updateProgress = null
-                                    }
-                                }
-                            },
-                            icon = Icons.Outlined.CloudDownload,
-                            background = PurpleAccent,
-                            contentColor = Color.White,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-                updateStatus?.let { text ->
+                CardDivider()
+                ToggleRow(
+                    Icons.Outlined.Refresh,
+                    "Check automatically",
+                    "Looks for a new version once a day and tells you on Home.",
+                    autoUpdates,
+                    appUpdates::setAutomatic
+                )
+                updateStatus?.takeIf { updateInfo == null || !it.startsWith("Update") }?.let { text ->
                     CardDivider()
                     Text(
                         text,

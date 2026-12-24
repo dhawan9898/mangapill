@@ -8,6 +8,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.material.icons.filled.SwapHoriz
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -61,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +76,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -178,9 +182,17 @@ private fun ReaderContent(
     val pageFit by readerPrefs.pageFit.collectAsState()
     val continuous by readerPrefs.continuous.collectAsState()
     val volumeKeys by readerPrefs.volumeKeys.collectAsState()
+    val twoPages by readerPrefs.twoPages.collectAsState()
+    val coverAlone by readerPrefs.coverAlone.collectAsState()
     val brightness by readerPrefs.brightness.collectAsState()
     val paged = readerMode != ReaderMode.WEBTOON
     val rtl = readerMode == ReaderMode.MANGA_RTL
+    val configuration = LocalConfiguration.current
+    val sideBySide = paged && pageFit == PageFit.SCREEN && when (twoPages) {
+        TwoPages.ALWAYS -> true
+        TwoPages.LANDSCAPE -> configuration.screenWidthDp > configuration.screenHeightDp
+        TwoPages.NEVER -> false
+    }
     // Set by the active reader branch: turns one page (or screenful) forward (+1) or back (-1).
     var turnPage by remember { mutableStateOf<(Int) -> Unit>({}) }
     // Set by the active reader branch: jumps to a page (1-based) of the chapter being read.
@@ -189,6 +201,8 @@ private fun ReaderContent(
     var showChapters by remember { mutableStateOf(false) }
     var showOptions by remember { mutableStateOf(false) }
     var currentPage by remember { mutableIntStateOf(1) }
+    // The page numbers on screen: one, or two side by side.
+    var visiblePages by remember { mutableStateOf(1..1) }
     val zoom = rememberZoomState()
     // Set by the active reader branch: scrolls the list / pager by whatever a zoomed pan couldn't use.
     var overflowHandler by remember { mutableStateOf<(Offset) -> Unit>({}) }
@@ -388,12 +402,12 @@ private fun ReaderContent(
             runCatching { PageExport.saveTo(context, file, uri) }.onSuccess { toast("Page saved") }.onFailure { toast("Could not save the page") }
         }
     }
-    fun export(share: Boolean) {
-        val page = pages.getOrNull(currentPage - 1) ?: return
+    fun export(number: Int, share: Boolean) {
+        val page = pages.getOrNull(number - 1) ?: return
         if (sharing) return
         sharing = true
         showOptions = false
-        val name = "${title ?: "Mangapill"} ch ${formatChapterNumber(servedNumber)} p $currentPage"
+        val name = "${title ?: "Mangapill"} ch ${formatChapterNumber(servedNumber)} p $number"
         scope.launch {
             try {
                 val file = PageExport.file(context, page, name)
@@ -498,11 +512,12 @@ private fun ReaderContent(
                         scope.launch { listState.animateScrollBy(step * height * SCREENFUL) }
                     }
                 }
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                // On a wide screen the strip keeps a readable width instead of blowing each panel up.
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                     segments.forEachIndexed { i, shown ->
                         val id = shown.chapter.id
                         items(shown.pages, key = { "$id#${it.pageNumber}" }) { page ->
-                            PageImageView(page, ContentScale.FillWidth, Modifier.fillMaxWidth(), minHeight = 480, decode = stripSize(context), onRetry = { refreshPages(id) })
+                            PageImageView(page, ContentScale.FillWidth, Modifier.widthIn(max = MAX_STRIP_WIDTH).fillMaxWidth(), minHeight = 480, decode = stripSize(context), onRetry = { refreshPages(id) })
                         }
                         item(key = "end:$id") {
                             val following = segments.getOrNull(i + 1)?.chapter
@@ -521,13 +536,39 @@ private fun ReaderContent(
             }
 
             else -> {
-                // One extra page after the last: the "next chapter" card, as at the end of a webtoon.
-                val pageCount = pages.size + 1
-                val pagerState = rememberPagerState(initialPage = (currentPage - 1).coerceIn(0, pages.lastIndex)) { pageCount }
+                // Pages found to be wider than tall: each is a spread already and stands alone.
+                var wide by remember(servedChapterId) { mutableStateOf(emptySet<Int>()) }
+                // Found but not yet regrouped for: pages move only while the pager is at rest.
+                var foundWide by remember(servedChapterId) { mutableStateOf(emptySet<Int>()) }
+                val shown = remember(pages.size, wide, sideBySide, coverAlone) {
+                    if (sideBySide) spreads(pages.size, wide, coverAlone) else pages.indices.map { it..it }
+                }
+                // One extra after the last: the "next chapter" card, as at the end of a webtoon.
+                val pageCount = shown.size + 1
+                val pagerState = rememberPagerState(initialPage = spreadOf(shown, (currentPage - 1).coerceIn(0, pages.lastIndex))) { pageCount }
                 // Pages that overflow the screen (fit width or height), by pager position.
                 val scrollers = remember { mutableMapOf<Int, PageScroller>() }
-                LaunchedEffect(pagerState, pages) {
-                    snapshotFlow { pagerState.currentPage }.distinctUntilChanged().collect { currentPage = (it + 1).coerceAtMost(pages.size) }
+                // The page being read (an index; pages.size on the end card). It outlives a regrouping (a wide
+                // page, the screen turned), which changes what each pager position holds.
+                var anchor by remember(pagerState) { mutableIntStateOf((currentPage - 1).coerceIn(0, pages.lastIndex)) }
+                // Regrouping under a finger or a page turn would lose the turn.
+                LaunchedEffect(pagerState, servedChapterId) {
+                    snapshotFlow { if (pagerState.isScrollInProgress) null else foundWide }.collect { if (it != null) wide = it }
+                }
+                LaunchedEffect(pagerState, shown) {
+                    try {
+                        pagerState.scrollToPage(if (anchor > pages.lastIndex) shown.size else spreadOf(shown, anchor))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        // A finger took the pager first: progress must still be followed below.
+                        currentCoroutineContext().ensureActive()
+                    }
+                    snapshotFlow { pagerState.currentPage }.distinctUntilChanged().collect {
+                        val spread = shown[it.coerceAtMost(shown.lastIndex)]
+                        if (it >= shown.size) anchor = pages.size else if (anchor !in spread) anchor = spread.first
+                        visiblePages = spread.first + 1..spread.last + 1
+                        // Progress goes by the later of two pages, so the last spread finishes the chapter.
+                        currentPage = spread.last + 1
+                    }
                 }
                 SideEffect {
                     // Right to left the layout is mirrored, so a finger moving left goes back.
@@ -543,7 +584,7 @@ private fun ReaderContent(
                             scope.launch { pagerState.animateScrollToPage(target) }
                         }
                     }
-                    seekTo = { page -> scope.launch { pagerState.scrollToPage((page - 1).coerceIn(0, pages.lastIndex)) } }
+                    seekTo = { page -> scope.launch { pagerState.scrollToPage(spreadOf(shown, (page - 1).coerceIn(0, pages.lastIndex))) } }
                 }
                 LaunchedEffect(pagerState) {
                     snapshotFlow { pagerState.settledPage }.distinctUntilChanged().collect { zoom.reset() }
@@ -555,10 +596,13 @@ private fun ReaderContent(
                     beyondViewportPageCount = 1,
                     modifier = Modifier.fillMaxSize()
                 ) { i ->
-                    if (i < pages.size) {
-                        PagedPage(pages[i], pageFit, rtl, { if (it == null) scrollers.remove(i) else scrollers[i] = it }, onRetry = { refreshPages(servedChapterId) })
-                    } else {
+                    val spread = shown.getOrNull(i)
+                    if (spread == null) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { ChapterEndCard(nextChapter, chaptersState, onOpenChapter, onRetry = { chaptersTick++ }) }
+                    } else if (sideBySide) {
+                        SpreadPage(spread.map { pages[it] }, rtl, onWide = { page -> foundWide = foundWide + pages.indexOf(page) }, onRetry = { refreshPages(servedChapterId) })
+                    } else {
+                        PagedPage(pages[spread.first], pageFit, rtl, { if (it == null) scrollers.remove(i) else scrollers[i] = it }, onRetry = { refreshPages(servedChapterId) })
                     }
                 }
             }
@@ -645,6 +689,7 @@ private fun ReaderContent(
         ) {
             ReaderBottomBar(
                 page = currentPage,
+                pageLabel = if (paged && visiblePages.first < visiblePages.last) "${visiblePages.first}–${visiblePages.last}" else "$currentPage",
                 pageCount = pages.size,
                 rtl = rtl,
                 previous = previousChapter,
@@ -678,9 +723,9 @@ private fun ReaderContent(
             ReaderOptions(
                 prefs = readerPrefs,
                 paged = paged,
-                page = currentPage,
-                onShare = { export(share = true) },
-                onSave = { export(share = false) },
+                shownPages = if (paged && visiblePages.first < visiblePages.last) listOf(visiblePages.first, visiblePages.last) else listOf(currentPage),
+                onShare = { export(it, share = true) },
+                onSave = { export(it, share = false) },
                 onClose = { showOptions = false }
             )
         }
@@ -693,6 +738,27 @@ private fun ChapterDivider(finished: Chapter, next: Chapter) {
     Column(Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text("End of chapter ${formatChapterNumber(finished.chapterNumber)}", color = TextMuted, fontSize = 12.sp)
         Text("Chapter ${formatChapterNumber(next.chapterNumber)}", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Two pages (or a lone one) side by side, meeting in the middle; right to left puts the first on the right. */
+@Composable
+private fun SpreadPage(pages: List<PageImage>, rtl: Boolean, onWide: (PageImage) -> Unit, onRetry: () -> Unit) {
+    val ordered = if (rtl) pages.asReversed() else pages
+    Row(Modifier.fillMaxSize()) {
+        ordered.forEachIndexed { i, page ->
+            val alignment = when {
+                ordered.size == 1 -> Alignment.Center
+                i == 0 -> Alignment.CenterEnd
+                else -> Alignment.CenterStart
+            }
+            key(page.pageNumber) {
+                PageImageView(
+                    page, ContentScale.Fit, Modifier.weight(1f).fillMaxHeight(), minHeight = 0,
+                    alignment = alignment, onRetry = onRetry, onSize = { width, height -> if (width > height) onWide(page) }
+                )
+            }
+        }
     }
 }
 
@@ -747,7 +813,10 @@ private fun PageImageView(
     modifier: Modifier,
     minHeight: Int,
     decode: Pair<Int, Int>? = null,
-    onRetry: () -> Unit = {}
+    alignment: Alignment = Alignment.Center,
+    onRetry: () -> Unit = {},
+    /** The picture's own size, once it has loaded. */
+    onSize: (width: Int, height: Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     var attempt by remember { mutableIntStateOf(0) }
@@ -759,6 +828,8 @@ private fun PageImageView(
         contentDescription = "Page ${page.pageNumber}",
         modifier = modifier,
         contentScale = scale,
+        alignment = alignment,
+        onSuccess = { onSize(it.result.drawable.intrinsicWidth, it.result.drawable.intrinsicHeight) },
         loading = {
             Box(sizeModifier.shimmer(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = PurpleAccent, modifier = Modifier.size(28.dp))
@@ -813,6 +884,9 @@ private const val PREFETCH_PAGES = 4
 
 /** Continuous reading adds the next chapter once this close to the end of the last one. */
 private const val APPEND_WITHIN_PAGES = 3
+
+/** The widest a webtoon strip is drawn. */
+private val MAX_STRIP_WIDTH = 840.dp
 
 /** How much of the screen a volume key scrolls in webtoon mode, so a line of text is never skipped. */
 private const val SCREENFUL = 0.85f

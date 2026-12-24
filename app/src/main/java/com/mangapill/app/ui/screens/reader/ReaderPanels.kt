@@ -67,6 +67,8 @@ private val Panel = Color(0xFF101014)
 @Composable
 internal fun ReaderBottomBar(
     page: Int,
+    /** The page or pages on screen, as written under the slider. */
+    pageLabel: String,
     pageCount: Int,
     rtl: Boolean,
     previous: Chapter?,
@@ -127,7 +129,7 @@ internal fun ReaderBottomBar(
                 Icon(Icons.Default.FormatListNumbered, contentDescription = "Chapter list", tint = TextPrimary)
             }
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                Text("Page $page / $pageCount", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("Page $pageLabel / $pageCount", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
             IconButton(onClick = onOptions) {
                 Icon(Icons.Default.Tune, contentDescription = "Reader options", tint = TextPrimary)
@@ -215,9 +217,10 @@ private fun chapterLabel(chapter: Chapter): String {
 internal fun ReaderOptions(
     prefs: ReaderPrefs,
     paged: Boolean,
-    page: Int,
-    onShare: () -> Unit,
-    onSave: () -> Unit,
+    /** The page numbers on screen: each can be shared or saved. */
+    shownPages: List<Int>,
+    onShare: (Int) -> Unit,
+    onSave: (Int) -> Unit,
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
@@ -225,6 +228,8 @@ internal fun ReaderOptions(
     val fit by prefs.pageFit.collectAsState()
     val volumeKeys by prefs.volumeKeys.collectAsState()
     val continuous by prefs.continuous.collectAsState()
+    val twoPages by prefs.twoPages.collectAsState()
+    val coverAlone by prefs.coverAlone.collectAsState()
     Box(
         Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose),
         contentAlignment = Alignment.BottomCenter
@@ -261,13 +266,24 @@ internal fun ReaderOptions(
                         PanelButton(option.label, { prefs.setPageFit(option) }, Modifier.weight(1f), selected = option == fit)
                     }
                 }
+                if (fit == PageFit.SCREEN) {
+                    Text("Two pages side by side", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(start = 20.dp, top = 8.dp))
+                    Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TwoPages.entries.forEach { option ->
+                            PanelButton(option.label, { prefs.setTwoPages(option) }, Modifier.weight(1f), selected = option == twoPages)
+                        }
+                    }
+                    if (twoPages != TwoPages.NEVER) OptionSwitch("First page on its own", coverAlone, prefs::setCoverAlone)
+                }
             } else {
                 OptionSwitch("Carry on into the next chapter", continuous, prefs::setContinuous)
             }
             OptionSwitch("Turn pages with the volume keys", volumeKeys, prefs::setVolumeKeys)
-            Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PanelButton("Share page $page", onShare, Modifier.weight(1f))
-                PanelButton("Save page $page", onSave, Modifier.weight(1f))
+            shownPages.forEach { page ->
+                Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PanelButton("Share page $page", { onShare(page) }, Modifier.weight(1f))
+                    PanelButton("Save page $page", { onSave(page) }, Modifier.weight(1f))
+                }
             }
         }
     }
