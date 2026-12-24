@@ -32,6 +32,9 @@ if [ "${MAVEN_MIRROR:-0}" = 1 ]; then
   mkdir -p "$HOME/.gradle/init.d"
   cat > "$HOME/.gradle/init.d/central-mirror.gradle" <<'GRADLE'
 def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+beforeProject { p ->
+    p.buildscript.repositories.maven { url = mirror }
+}
 beforeSettings { s ->
     s.pluginManagement.repositories { google(); maven { url = mirror }; mavenCentral(); gradlePluginPortal() }
 }
