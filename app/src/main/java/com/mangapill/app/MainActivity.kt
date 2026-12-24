@@ -59,6 +59,9 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.first
 import com.mangapill.app.ui.components.GenreOnboardingSheet
 import com.mangapill.app.ui.components.OfflineBanner
+import com.mangapill.app.ui.components.UpdateBanner
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 
@@ -69,6 +72,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         (application as MangapillApp).cloud.schedule(delayMs = 0)
+        val updates = (application as MangapillApp).appUpdates
+        lifecycleScope.launch { updates.checkIfDue() }
     }
 
     override fun onStop() {
@@ -185,10 +190,23 @@ class MainActivity : ComponentActivity() {
                 val showOffline = !rememberOnline() && !onReader
                 Column(Modifier.fillMaxSize().background(OledBackground)) {
                 if (showOffline) OfflineBanner()
+                val appUpdates = (application as MangapillApp).appUpdates
+                val update by appUpdates.available.collectAsState()
+                val dismissed by appUpdates.dismissed.collectAsState()
+                val notice = update?.takeIf {
+                    !showOffline && it.version != dismissed && currentEntry?.destination?.route == NavigationDestination.HOME.route
+                }
+                if (notice != null) {
+                    UpdateBanner(
+                        version = notice.version,
+                        onUpdate = { navController.navigateToTab(NavigationDestination.SETTINGS) },
+                        onLater = { appUpdates.dismiss(notice.version) }
+                    )
+                }
                 Box(
                     Modifier.weight(1f).fillMaxWidth()
                         // The notice already sits under the status bar; screens must not pad for it again.
-                        .then(if (showOffline) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)
+                        .then(if (showOffline || notice != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)
                 ) {
                 AdaptiveAppScaffold(navController = navController) {
                     NavHost(

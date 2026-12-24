@@ -23,11 +23,13 @@ class MangaKakalotScraper : BaseScraper() {
         filters.type == null && filters.genre == null &&
             (filters.status == null || (filters.query.isBlank() && filters.status in setOf("ongoing", "completed")))
 
-    override suspend fun search(filters: SearchFilters): List<Manga> {
+    override suspend fun search(filters: SearchFilters): List<Manga> = searchPage(filters, 1)
+
+    override suspend fun searchPage(filters: SearchFilters, page: Int): List<Manga> {
         val q = filters.query.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
-        val url = if (q.isNotEmpty()) "/search/story/$q"
-        else "/manga_list?type=topview&category=all&state=${filters.status ?: "all"}&page=1"
-        return parseCards(fetchDocument(url))
+        val url = if (q.isNotEmpty()) "/search/story/$q" + (if (page > 1) "?page=$page" else "")
+        else "/manga_list?type=topview&category=all&state=${filters.status ?: "all"}&page=$page"
+        return parseCards(fetchDocument(url, missingIsEmpty = page > 1))
     }
 
     override suspend fun getPopular(): List<Manga> =

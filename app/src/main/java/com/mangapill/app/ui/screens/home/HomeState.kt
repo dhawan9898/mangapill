@@ -22,6 +22,7 @@ import com.mangapill.app.data.model.SearchFilters
 import com.mangapill.app.data.repository.MangaRepository
 import com.mangapill.app.data.repository.Recommendation
 import com.mangapill.app.data.repository.SourceResults
+import com.mangapill.app.data.repository.appendResults
 import com.mangapill.app.ui.components.friendlyError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -81,6 +82,20 @@ class HomeState(
         private set
     var searchError by mutableStateOf<String?>(null)
         private set
+
+    // ---- Further pages --------------------------------------------------------------------------
+    var loadingMore by mutableStateOf(false)
+        private set
+    var moreError by mutableStateOf<String?>(null)
+        private set
+    /** False once every source has given all it has. */
+    var canLoadMore by mutableStateOf(false)
+        private set
+    /** Source id to the page to ask it for next. */
+    private val nextPages = LinkedHashMap<String, Int>()
+    /** Source id to the keys it has sent: a page with nothing new is that source's end. */
+    private val seenBySource = HashMap<String, HashSet<String>>()
+    private var moreJob: Job? = null
 
     // ---- Home (MangaDex rails) --------------------------------------------------------------------
     /** Each rail's state; a rail loads the first time it is shown and stays loaded. */
@@ -283,8 +298,54 @@ class HomeState(
         }
     }
 
+    /** The end of the results is on screen: asks every source that may have more for its next page. */
+    fun loadMore() {
+        if (loadingMore || searchPending || !canLoadMore) return
+        val asked = LinkedHashMap(nextPages)
+        val f = filters
+        loadingMore = true
+        moreError = null
+        moreJob = scope.launch {
+            try {
+                val more = repository.searchMore(f, asked)
+                val fresh = more.bySource.map { (id, items) ->
+                    val seen = seenBySource.getOrPut(id) { HashSet() }
+                    val new = items.filter { seen.add(it.key) }
+                    val page = asked.getValue(id)
+                    if (new.isEmpty() || page >= MAX_PAGES) nextPages.remove(id) else nextPages[id] = page + 1
+                    new
+                }
+                val before = results.size
+                results = appendResults(results, fresh)
+                if (results.size == before && more.failures.isNotEmpty()) moreError = ErrorText.summarize(more.failures)
+                canLoadMore = nextPages.isNotEmpty()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                moreError = friendlyError(e)
+            }
+            loadingMore = false
+        }
+    }
+
+    private fun resetPages() {
+        moreJob?.cancel()
+        loadingMore = false
+        moreError = null
+        canLoadMore = false
+        nextPages.clear()
+        seenBySource.clear()
+    }
+
+    private fun startPages(answered: List<String>) {
+        results.forEach { seenBySource.getOrPut(it.sourceId) { HashSet() }.add(it.key) }
+        answered.forEach { nextPages[it] = 2 }
+        canLoadMore = results.isNotEmpty() && nextPages.isNotEmpty()
+    }
+
     private fun runSearch(debounce: Boolean) {
         searchJob?.cancel()
+        resetPages()
         if (!isSearching) {
             results = emptyList()
             searchPending = false
@@ -306,6 +367,7 @@ class HomeState(
                     if (r.items.isNotEmpty()) first = false
                 }
                 searchPending = !r.done
+                if (r.done) startPages(r.answered)
                 if (r.done && r.items.isEmpty() && r.failures.isNotEmpty()) searchError = ErrorText.summarize(r.failures)
             }.onFailure { searchError = friendlyError(it) }
             searchPending = false
@@ -325,6 +387,8 @@ class HomeState(
 
     private companion object {
         const val UNSET = "\u0000unset"
+        /** A stop for a source that never runs out of "new" titles. */
+        const val MAX_PAGES = 25
         /** Rows of Home (their keys) above "New chapters", and those between it and "Because you read". */
         val BEFORE_NEW_CHAPTERS = setOf<Any?>("header", "hero", "continue", "newchapters")
         val BEFORE_BECAUSE = setOf<Any?>("peektip", "top10", "latest", "mylist", "because")

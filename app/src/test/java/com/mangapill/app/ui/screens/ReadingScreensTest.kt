@@ -114,6 +114,30 @@ class ReadingScreensTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
+    fun landscapeShowsTwoPagesAndFinishesTheChapter() {
+        prefs.setReaderMode(ReaderMode.MANGA_HORIZONTAL)
+        read(12, 2, 60f)
+        reader(12)
+        // Page 1 stands alone, so page 2 comes with page 3: the end of this three-page chapter.
+        waitFor("Page 2–3 / 3")
+        // Both are on screen (this server has no pictures to give).
+        waitFor("Failed to load page 2. Tap to retry.")
+        waitFor("Failed to load page 3. Tap to retry.")
+        rule.waitUntil(15_000) {
+            rule.onAllNodesWithText("Page 2–3 / 3").fetchSemanticsNodes().isNotEmpty() &&
+                runBlocking { repo.startPageOf(source, manga, chapterId(12)) } == 3
+        }
+    }
+
+    @Test fun portraitShowsOnePage() {
+        prefs.setReaderMode(ReaderMode.MANGA_HORIZONTAL)
+        read(12, 2, 60f)
+        reader(12)
+        waitFor("Page 2 / 3")
+    }
+
     private fun waitFor(text: String) = rule.waitUntil(15_000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
 
     @Test fun savedTitleShowsWhileTheSourceIsSlow() {

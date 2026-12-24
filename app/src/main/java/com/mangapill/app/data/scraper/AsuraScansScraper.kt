@@ -24,10 +24,13 @@ class AsuraScansScraper : BaseScraper() {
         return filters.type == null && filters.status == null && filters.genre == null
     }
 
-    override suspend fun search(filters: SearchFilters): List<Manga> {
+    override suspend fun search(filters: SearchFilters): List<Manga> = searchPage(filters, 1)
+
+    override suspend fun searchPage(filters: SearchFilters, page: Int): List<Manga> {
         val q = filters.query.trim()
-        val url = if (q.isNotEmpty()) "/browse/comics?search=${enc(q)}" else "/browse/comics"
-        return parseCards(fetchDocument(url))
+        var url = if (q.isNotEmpty()) "/browse/comics?search=${enc(q)}" else "/browse/comics"
+        if (page > 1) url += (if (q.isNotEmpty()) "&" else "?") + "page=$page"
+        return parseCards(fetchDocument(url, missingIsEmpty = page > 1))
     }
 
     override suspend fun getPopular(): List<Manga> =

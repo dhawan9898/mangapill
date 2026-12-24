@@ -1,5 +1,7 @@
 package com.mangapill.app.ui.components
 
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.minimumInteractiveComponentSize
 import com.mangapill.app.ui.theme.LocalPalette
 import com.mangapill.app.ui.theme.OledCard
@@ -273,3 +275,8 @@ fun StateMessage(
 
 /** Turns a raw exception message into something a person can act on. */
 fun friendlyError(e: Throwable): String = com.mangapill.app.data.ErrorText.describe(e)
+
+/** The widest a column of text and rows is laid out; past it, on tablets and in landscape, it is centred. */
+val READABLE_WIDTH = 840.dp
+
+fun Modifier.readableWidth(): Modifier = fillMaxWidth().wrapContentWidth().widthIn(max = READABLE_WIDTH).fillMaxWidth()

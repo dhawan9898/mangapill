@@ -13,12 +13,26 @@ enum class PageFit(val label: String) {
     HEIGHT("Fit height")
 }
 
+/** When the paged modes show two pages side by side (with "Whole page" fit). */
+enum class TwoPages(val label: String) {
+    LANDSCAPE("In landscape"),
+    ALWAYS("Always"),
+    NEVER("Never")
+}
+
 /** The reader's comfort settings, kept on this device. */
 class ReaderPrefs private constructor(context: Context) {
     private val sp = context.getSharedPreferences("mangapill_reader", Context.MODE_PRIVATE)
 
     private val _pageFit = MutableStateFlow(PageFit.entries.firstOrNull { it.name == sp.getString("page_fit", null) } ?: PageFit.SCREEN)
     val pageFit: StateFlow<PageFit> = _pageFit
+
+    private val _twoPages = MutableStateFlow(TwoPages.entries.firstOrNull { it.name == sp.getString("two_pages", null) } ?: TwoPages.LANDSCAPE)
+    val twoPages: StateFlow<TwoPages> = _twoPages
+
+    private val _coverAlone = MutableStateFlow(sp.getBoolean("cover_alone", true))
+    /** Two pages: the first page stands alone, so later pairs match the printed book. */
+    val coverAlone: StateFlow<Boolean> = _coverAlone
 
     private val _volumeKeys = MutableStateFlow(sp.getBoolean("volume_keys", false))
     val volumeKeys: StateFlow<Boolean> = _volumeKeys
@@ -34,6 +48,16 @@ class ReaderPrefs private constructor(context: Context) {
     fun setPageFit(fit: PageFit) {
         _pageFit.value = fit
         sp.edit().putString("page_fit", fit.name).apply()
+    }
+
+    fun setTwoPages(value: TwoPages) {
+        _twoPages.value = value
+        sp.edit().putString("two_pages", value.name).apply()
+    }
+
+    fun setCoverAlone(on: Boolean) {
+        _coverAlone.value = on
+        sp.edit().putBoolean("cover_alone", on).apply()
     }
 
     fun setVolumeKeys(on: Boolean) {

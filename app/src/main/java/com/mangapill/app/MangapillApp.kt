@@ -15,6 +15,7 @@ import com.mangapill.app.data.repository.MangaRepository
 import com.mangapill.app.data.scraper.BaseScraper
 import com.mangapill.app.data.sync.CloudSync
 import com.mangapill.app.data.sync.LibrarySync
+import com.mangapill.app.data.update.AppUpdateCheck
 import com.mangapill.app.data.updates.SeriesUpdates
 import com.mangapill.app.data.updates.UpdateCheckWorker
 import kotlinx.coroutines.launch
@@ -34,6 +35,11 @@ class MangapillApp : Application(), ImageLoaderFactory {
             allowed = settings::mayDownload
         )
         MangaRepository(AppDatabase.getInstance(this), AppPrefs(this), downloads)
+    }
+
+    /** Newer releases of the app itself. */
+    val appUpdates: AppUpdateCheck by lazy {
+        AppUpdateCheck(this, runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?")
     }
 
     /** New chapters of the series the reader follows. */

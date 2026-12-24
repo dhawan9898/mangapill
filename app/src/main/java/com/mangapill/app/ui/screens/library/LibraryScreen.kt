@@ -73,6 +73,7 @@ import com.mangapill.app.ui.components.ScreenHeader
 import com.mangapill.app.ui.components.SegmentedControl
 import com.mangapill.app.ui.components.StateMessage
 import com.mangapill.app.ui.components.glass.liquidGlass
+import com.mangapill.app.ui.components.readableWidth
 import com.mangapill.app.ui.navigation.bottomContentPadding
 import com.mangapill.app.ui.screens.details.formatChapterNumber
 import com.mangapill.app.ui.theme.PurpleAccent
@@ -120,7 +121,7 @@ fun LibraryScreen(
     BackHandler(enabled = tab != 0) { tab = 0 }
 
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().readableWidth()) {
         ScreenHeader("My Library") {
             if (tab == TAB_HISTORY && history.isNotEmpty()) {
                 IconButton(onClick = { confirmClear = true }) {
