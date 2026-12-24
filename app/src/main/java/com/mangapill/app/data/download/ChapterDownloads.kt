@@ -5,6 +5,7 @@ import com.mangapill.app.data.ErrorText
 import com.mangapill.app.data.model.Chapter
 import com.mangapill.app.data.model.PageImage
 import com.mangapill.app.data.scraper.BaseScraper
+import com.mangapill.app.data.scraper.OwnServerCalls
 import com.mangapill.app.data.scraper.ScraperException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -50,7 +51,8 @@ data class DownloadRequest(val chapter: Chapter, val loadPages: (suspend () -> L
 /**
  * Chapters saved for reading offline. Unlike the image cache (which is trimmed and can be cleared),
  * a downloaded chapter stays until it is removed: its pages are files under [root], one folder per
- * chapter, and a chapter counts as downloaded once its [INDEX] file is written (after the last page).
+ * chapter, and a chapter counts as downloaded once its [INDEX] file is written (after the last page)
+ * and every page it counts is there.
  * The title's chapter list is saved next to them, so the title still opens without a connection.
  *
  * Chapters not finished yet are a queue saved in [root]/[QUEUE], one file each, so they carry on
@@ -70,6 +72,8 @@ class ChapterDownloads(
     /** Whether downloading is allowed on the current connection ("Wi-Fi only"). */
     private val allowed: () -> Boolean = { true }
 ) {
+    private val calls = OwnServerCalls(client)
+
     /** Looks up the pages of a chapter restored from the saved queue. */
     @Volatile
     var loader: (suspend (sourceId: String, mangaId: String, chapter: Chapter) -> List<PageImage>)? = null
@@ -162,7 +166,7 @@ class ChapterDownloads(
             title.listFiles()?.filter { it.isDirectory }?.forEach { chapter ->
                 val key = "${title.name}/${chapter.name}"
                 when {
-                    File(chapter, INDEX).isFile -> {
+                    completePages(chapter) != null -> {
                         saved[key] = DownloadState.Done
                         bytes += dirBytes(chapter)
                     }
@@ -210,17 +214,27 @@ class ChapterDownloads(
         val dir = File(root, key)
         val index = File(dir, INDEX)
         if (!index.isFile) return null
-        val count = runCatching { index.readText().trim().toInt() }.getOrNull() ?: return null
-        val files = (1..count).map { File(dir, pageName(it)) }
-        if (files.isEmpty() || files.any { !it.isFile }) return null
-        // Earlier versions could save a site's "blocked" web page as a picture. Read such a chapter
-        // online instead, and offer to download it again.
-        if (files.any { looksLikeText(it) }) {
+        val files = completePages(dir)
+        // A page was lost, or an earlier version saved a site's "blocked" web page as a picture: read
+        // the chapter online instead, and offer to download it again.
+        if (files == null || files.any { looksLikeText(it) }) {
             index.delete()
-            setState(key, null)
+            if (synchronized(lock) { key !in queue }) setState(key, null)
             return null
         }
         return files.mapIndexed { i, file -> PageImage(pageNumber = i + 1, imageUrl = Uri.fromFile(file).toString(), referer = null) }
+    }
+
+    /** The page files of a chapter marked complete, or null when the marker or any page is missing. */
+    private fun completePages(dir: File): List<File>? {
+        val count = runCatching { File(dir, INDEX).readText().trim().toInt() }.getOrNull() ?: return null
+        val files = ArrayList<File>()
+        for (number in 1..count) {
+            val file = File(dir, pageName(number))
+            if (!file.isFile || file.length() == 0L) return null
+            files += file
+        }
+        return files.ifEmpty { null }
     }
 
     /**
@@ -243,7 +257,7 @@ class ChapterDownloads(
                 val key = keyOf(sourceId, mangaId, request.chapter.id)
                 val queued = queue[key]
                 when {
-                    _states.value[key] is DownloadState.Done && File(File(root, key), INDEX).isFile -> null
+                    _states.value[key] is DownloadState.Done && completePages(File(root, key)) != null -> null
                     queued != null && queued.error == null -> null
                     else -> Entry(key, sourceId, mangaId, request.chapter, now + i, request.loadPages).also {
                         // A retry keeps the pages the failed try saved.
@@ -412,6 +426,10 @@ class ChapterDownloads(
             entry.signature = signature
             disk.launch { persist(key) }
             dir.mkdirs()
+            // A marker left from before must not call the chapter complete while it is fetched again.
+            val index = File(dir, INDEX)
+            val stale = index.length()
+            if (index.delete()) _usedBytes.update { (it - stale).coerceAtLeast(0) }
             var shownAt = 0L
             pages.forEachIndexed { i, page ->
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -424,8 +442,11 @@ class ChapterDownloads(
                     setState(key, DownloadState.Running(i + 1, pages.size))
                 }
             }
-            File(dir, INDEX).writeText(pages.size.toString())
-            _usedBytes.update { it + File(dir, INDEX).length() }
+            // Written whole or not at all: half a marker would not say how many pages there are.
+            val part = File(dir, "$INDEX.part")
+            part.writeText(pages.size.toString())
+            if (!part.renameTo(index)) throw IOException("Could not save the chapter")
+            _usedBytes.update { it + index.length() }
             val finished = synchronized(lock) {
                 (queue[key] === entry).also { if (it) queue.remove(key) }
             }
@@ -477,7 +498,7 @@ class ChapterDownloads(
             }
             var wait = attempt * 500L
             try {
-                val call = client.newCall(request)
+                val call = calls.newCall(request)
                 coroutineScope {
                     // Stopping the download must also stop a request that is waiting on the network.
                     val watcher = launch {

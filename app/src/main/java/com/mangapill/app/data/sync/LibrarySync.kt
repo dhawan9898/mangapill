@@ -9,9 +9,12 @@ import com.mangapill.app.data.local.ReadingHistoryEntity
 import com.mangapill.app.data.opds.PersonalUrls
 import com.mangapill.app.data.prefs.AppPrefs
 import com.mangapill.app.data.repository.arriveAt
+import com.mangapill.app.data.repository.normalizeTitle
+import com.mangapill.app.data.repository.settlePlace
 import com.mangapill.app.data.model.ReaderMode
 import com.mangapill.app.ui.theme.AppTheme
 import com.mangapill.app.data.scraper.BaseScraper
+import com.mangapill.app.data.scraper.LocalScraper
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,6 +26,9 @@ import org.json.JSONObject
  * and chapters of a personal server are identified by address, which can hold a private key, so those
  * ids are concealed on the way out and turned back on the way in ([PersonalUrls]). The database keeps
  * the real ones.
+ *
+ * Imported files ([LocalScraper]) take no part: their rows are not sent, not taken from the cloud and
+ * not removed by what another device did.
  */
 object LibrarySync {
     private const val CATEGORIES = "categories"
@@ -85,7 +91,17 @@ object LibrarySync {
      * the cloud holds and to the last synced state, so rows an older version uploaded with an address
      * (and its key) match, and are replaced by the next sync.
      */
-    internal fun upgrade(kind: String, data: Any?): Any? = when (kind) {
+    internal fun upgrade(kind: String, data: Any?): Any? = conceal(kind, withoutImported(data))
+
+    private fun withoutImported(data: Any?): Any? = when {
+        data is JSONArray && data.objects().any { LocalScraper.isLocalKey(it.optString("mangaId")) } ->
+            JSONArray(data.objects().filterNot { LocalScraper.isLocalKey(it.optString("mangaId")) })
+        data is JSONObject && data.keys().asSequence().any(LocalScraper::isLocalKey) ->
+            data.copy().also { out -> out.keys().asSequence().filter(LocalScraper::isLocalKey).toList().forEach { out.remove(it) } }
+        else -> data
+    }
+
+    private fun conceal(kind: String, data: Any?): Any? = when (kind) {
         "history" -> (data as? JSONArray)?.let { rows -> JSONArray(rows.objects().map { o ->
             val id = o.optString("mangaId")
             val chapter = o.optString("chapterId")
@@ -192,8 +208,8 @@ object LibrarySync {
                 val changed = now != null && CloudMerge.canonical(now[kind]) != CloudMerge.canonical(seen?.get(kind))
                 return ((if (changed) CloudMerge.merge(collections.getValue(kind), seen?.get(kind), now?.get(kind), value) else value) as? JSONArray).objects()
             }
-            val incoming = current("history").mapNotNull { it.toHistory() }
-            val saved = current("bookmarks").mapNotNull { it.toBookmark() }
+            val incoming = current("history").mapNotNull { it.toHistory() }.filterNot { LocalScraper.isLocalKey(it.mangaId) }
+            val saved = current("bookmarks").mapNotNull { it.toBookmark() }.filterNot { LocalScraper.isLocalKey(it.mangaId) }
             // Titles first: history and My List are shown through them. Ones already here are kept
             // as they are (they may be fresher than the synced copy).
             val here = db.historyDao().getAllHistory()
@@ -224,12 +240,23 @@ object LibrarySync {
             if (missing.isNotEmpty()) db.mangaDao().insertMangas(missing)
 
             val keepHistory = history.map { it.mangaId }.toSet()
-            db.historyDao().getAllHistory().filter { it.mangaId !in keepHistory }.forEach { db.historyDao().deleteHistory(it.mangaId) }
+            // A series moved to another source on the other device keeps the ticks it had under its old
+            // id, as it does there (ticks are not synced). A real removal takes them along.
+            val names = keepHistory.toList().chunked(500).flatMap { db.mangaDao().getMangasByIds(it) }.map { normalizeTitle(it.title) }.filter { it.isNotEmpty() }.toSet()
+            db.historyDao().getAllHistory().filter { it.mangaId !in keepHistory && !LocalScraper.isLocalKey(it.mangaId) }.forEach {
+                val title = db.mangaDao().getMangasByIds(listOf(it.mangaId)).firstOrNull()?.title
+                if (title != null && normalizeTitle(title) in names) {
+                    db.historyDao().settlePlace(it.mangaId)
+                    db.historyDao().deletePlace(it.mangaId)
+                } else {
+                    db.historyDao().deleteHistory(it.mangaId)
+                }
+            }
             val places = here.associateBy { it.mangaId }
             history.filter { it != places[it.mangaId] }.forEach { db.historyDao().arriveAt(it) }
 
             val keepBookmarks = bookmarks.map { it.mangaId }.toSet()
-            db.bookmarkDao().getAllBookmarks().filter { it.mangaId !in keepBookmarks }.forEach { db.bookmarkDao().deleteBookmark(it.mangaId) }
+            db.bookmarkDao().getAllBookmarks().filter { it.mangaId !in keepBookmarks && !LocalScraper.isLocalKey(it.mangaId) }.forEach { db.bookmarkDao().deleteBookmark(it.mangaId) }
             db.bookmarkDao().upsertBookmarks(bookmarks)
         }
         (state["preferences"] as? JSONObject)?.let { p ->

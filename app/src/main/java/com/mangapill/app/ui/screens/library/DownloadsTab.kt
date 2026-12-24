@@ -1,5 +1,6 @@
 package com.mangapill.app.ui.screens.library
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,12 +45,14 @@ import com.mangapill.app.data.download.DownloadSettings
 import com.mangapill.app.data.download.DownloadState
 import com.mangapill.app.data.download.DownloadedChapter
 import com.mangapill.app.data.download.DownloadedTitle
+import com.mangapill.app.data.imports.LocalTitle
 import com.mangapill.app.data.model.Chapter
 import com.mangapill.app.data.model.Manga
 import com.mangapill.app.data.repository.MangaRepository
 import com.mangapill.app.ui.components.ConfirmDialog
 import com.mangapill.app.ui.components.SettingsCard
 import com.mangapill.app.ui.components.CardDivider
+import com.mangapill.app.ui.components.SectionLabel
 import com.mangapill.app.ui.components.StateMessage
 import com.mangapill.app.ui.components.ToggleRow
 import com.mangapill.app.ui.components.formatSize
@@ -60,17 +64,19 @@ import com.mangapill.app.ui.theme.TextMuted
 import com.mangapill.app.ui.theme.TextPrimary
 import com.mangapill.app.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
- * Everything saved for offline reading and everything on its way: by title, with sizes, the queue's
- * state, delete and retry, and the two choices about mobile data.
+ * "On device": the imported files, then everything saved for offline reading and on its way: by title,
+ * with sizes, the queue's state, delete and retry, and the two choices about mobile data.
  */
 @Composable
 fun DownloadsTab(
     repository: MangaRepository,
     onMangaSelect: (Manga) -> Unit,
     onReadChapter: (Manga, Chapter) -> Unit,
-    onBrowse: () -> Unit
+    onBrowse: () -> Unit,
+    onImport: () -> Unit = {}
 ) {
     val downloads = repository.downloads ?: return
     val context = LocalContext.current
@@ -92,6 +98,14 @@ fun DownloadsTab(
         }
     }
 
+    val local = repository.local
+    var imported by remember { mutableStateOf<List<LocalTitle>?>(null) }
+    var deletingImport by remember { mutableStateOf<LocalTitle?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(local) {
+        local?.version?.collect { imported = local.titles() }
+    }
+
     val list = titles ?: return
     val queued = states.values.count { it is DownloadState.Queued || it is DownloadState.Running }
     val running = states.values.count { it is DownloadState.Running }
@@ -102,6 +116,8 @@ fun DownloadsTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottomContentPadding()),
         modifier = Modifier.fillMaxSize()
     ) {
+        imported?.let { importedFiles(it, onMangaSelect, onDelete = { title -> deletingImport = title }, onImport) }
+        if (local != null) item(key = "downloads-label") { SectionLabel("Downloaded chapters", Modifier.padding(top = 10.dp)) }
         if (queued > 0 || failed > 0) {
             item(key = "queue") {
                 Column(Modifier.fillMaxWidth()) {
@@ -181,7 +197,19 @@ fun DownloadsTab(
                         item,
                         onClick = {
                             val chapter = item.chapter
-                            if (manga != null && chapter != null && item.state is DownloadState.Done) onReadChapter(manga, chapter)
+                            val sourceId = title.sourceId
+                            val mangaId = title.mangaId
+                            when (item.state) {
+                                is DownloadState.Done -> if (manga != null && chapter != null) onReadChapter(manga, chapter)
+                                // No chapter list is passed: the one saved with the title stays as it is.
+                                is DownloadState.Failed ->
+                                    if (chapter != null && sourceId != null && mangaId != null) {
+                                        repository.downloadChapter(sourceId, mangaId, chapter, emptyList())
+                                    } else {
+                                        downloads.retryFailed()
+                                    }
+                                else -> Toast.makeText(context, "Not downloaded yet", Toast.LENGTH_SHORT).show()
+                            }
                         },
                         onRemove = { downloads.removeByKey(item.key) }
                     )
@@ -210,6 +238,19 @@ fun DownloadsTab(
         }
     }
 
+    deletingImport?.let { title ->
+        DeleteTitleDialog(
+            title.name, title.books.size,
+            onConfirm = {
+                deletingImport = null
+                scope.launch {
+                    if (local?.deleteTitle(title.seriesId) == false) Toast.makeText(context, DELETE_FAILED, Toast.LENGTH_LONG).show()
+                }
+            },
+            onDismiss = { deletingImport = null }
+        )
+    }
+
     deleting?.let { (title, manga) ->
         ConfirmDialog(
             title = "Delete downloads?",
@@ -225,7 +266,8 @@ fun DownloadsTab(
 }
 
 @Composable
-private fun ChapterLine(item: DownloadedChapter, onClick: () -> Unit, onRemove: () -> Unit) {
+internal fun ChapterLine(item: DownloadedChapter, onClick: () -> Unit, onRemove: () -> Unit) {
+    var confirming by remember { mutableStateOf(false) }
     val name = item.chapter?.let { "Chapter ${formatChapterNumber(it.chapterNumber)}" } ?: "Saved chapter"
     Row(
         Modifier
@@ -241,14 +283,27 @@ private fun ChapterLine(item: DownloadedChapter, onClick: () -> Unit, onRemove: 
                     is DownloadState.Done -> formatSize(item.bytes)
                     is DownloadState.Queued -> "Waiting"
                     is DownloadState.Running -> if (s.total > 0) "Page ${s.done} of ${s.total}" else "Starting"
-                    is DownloadState.Failed -> s.message
+                    is DownloadState.Failed -> "${s.message} · Tap to retry"
                 },
                 color = if (item.state is DownloadState.Failed) androidx.compose.ui.graphics.Color(0xFFE5484D) else TextSecondary,
                 fontSize = 11.sp
             )
         }
-        IconButton(onClick = onRemove) {
+        // A finished download is only removed after asking; one in progress just stops.
+        IconButton(onClick = { if (item.state is DownloadState.Done) confirming = true else onRemove() }) {
             Icon(Icons.Default.Close, contentDescription = "Remove $name", tint = TextMuted, modifier = Modifier.size(18.dp))
         }
+    }
+    if (confirming) {
+        ConfirmDialog(
+            title = "Remove download?",
+            message = "$name will no longer be available offline.",
+            confirmLabel = "Remove",
+            onConfirm = {
+                confirming = false
+                onRemove()
+            },
+            onDismiss = { confirming = false }
+        )
     }
 }

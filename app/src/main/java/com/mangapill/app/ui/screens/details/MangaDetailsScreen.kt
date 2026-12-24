@@ -9,9 +9,13 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import com.mangapill.app.ui.screens.library.DELETE_FAILED
 import com.mangapill.app.ui.components.READABLE_WIDTH
 import com.mangapill.app.data.repository.setRead
+import com.mangapill.app.data.scraper.LocalScraper
 import com.mangapill.app.data.scraper.SourceRegistry
+import com.mangapill.app.ui.components.ConfirmDialog
+import com.mangapill.app.ui.screens.library.DeleteTitleDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -165,6 +169,10 @@ fun MangaDetailsScreen(
     val downloadStates by remember(downloads) { downloads?.states ?: MutableStateFlow<Map<String, DownloadState>>(emptyMap()) }.collectAsState()
     var removing by remember { mutableStateOf<Chapter?>(null) }
     var moving by rememberSaveable { mutableStateOf(false) }
+    // An imported title: nothing to download or move, and its books can be deleted.
+    val imported = sourceId == LocalScraper.ID
+    var deletingBook by remember { mutableStateOf<Chapter?>(null) }
+    var deletingTitle by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     /** Marks by hand; says so when it could not be saved. */
     fun mark(targets: List<Chapter>, read: Boolean) {
@@ -377,13 +385,13 @@ fun MangaDetailsScreen(
                         }
 
                         Text(
-                            text = "Source: ${SourceRegistry.name(sourceId)}  ·  Move to another",
+                            text = "Source: ${SourceRegistry.name(sourceId)}  ·  " + if (imported) "Delete title" else "Move to another",
                             color = PurpleAccent,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { moving = true }
+                                .clickable { if (imported) deletingTitle = true else moving = true }
                                 .minimumInteractiveComponentSize()
                         )
 
@@ -420,7 +428,7 @@ fun MangaDetailsScreen(
                             Text(if (chapters.isEmpty()) "Chapters" else "Chapters (${chapters.size})", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 // Saves every chapter listed below (all of them, or the ones the filter shows).
-                                if (downloads != null && visibleChapters.isNotEmpty()) {
+                                if (downloads != null && !imported && visibleChapters.isNotEmpty()) {
                                     DownloadAllButton(
                                         repository, sourceId, mangaId, visibleChapters, chapters,
                                         filtered = chapterFilter.isNotBlank(), readIds = readIds, continueAt = target?.chapter
@@ -480,6 +488,11 @@ fun MangaDetailsScreen(
                     }
                 }
 
+                // The list on screen is an earlier one: say so, or a new chapter seems not to exist.
+                if (chapters.isNotEmpty() && chaptersError != null) {
+                    item { RefreshFailedRow(onRetry = { reloadTick++ }) }
+                }
+
                 items(visibleChapters, key = { it.id }) { chapter ->
                     ChapterRow(
                         chapter = chapter,
@@ -489,7 +502,9 @@ fun MangaDetailsScreen(
                         onMark = { read -> mark(listOf(chapter), read) },
                         // This one and every chapter before it in reading order (the list is newest first).
                         onMarkUpTo = { mark(chapters.drop(chapters.indexOf(chapter)), true) },
-                        showDownload = downloads != null,
+                        showDownload = downloads != null && !imported,
+                        name = chapter.title.takeIf { imported },
+                        onDelete = if (imported) ({ deletingBook = chapter }) else null,
                         download = downloads?.let { downloadStates[it.keyOf(sourceId, mangaId, chapter.id)] },
                         onDownload = { repository.downloadChapter(sourceId, mangaId, chapter, chapters) },
                         // A finished download is only removed after asking; one in progress just stops.
@@ -531,6 +546,37 @@ fun MangaDetailsScreen(
             )
         }
 
+        deletingBook?.let { book ->
+            ConfirmDialog(
+                title = "Delete this book?",
+                message = "${book.title} and its reading progress are removed from this phone. The file you imported it from stays where it is.",
+                confirmLabel = "Delete",
+                onConfirm = {
+                    deletingBook = null
+                    scope.launch {
+                        if (repository.local?.deleteBook(book.id) == false) return@launch toast(context, DELETE_FAILED)
+                        // The last book takes the title with it.
+                        if (chapters.size <= 1) onBack() else reloadTick++
+                    }
+                },
+                onDismiss = { deletingBook = null }
+            )
+        }
+
+        if (deletingTitle && m != null) {
+            DeleteTitleDialog(
+                m.title, chapters.size,
+                onConfirm = {
+                    deletingTitle = false
+                    scope.launch {
+                        if (repository.local?.deleteTitle(mangaId) == false) return@launch toast(context, DELETE_FAILED)
+                        onBack()
+                    }
+                },
+                onDismiss = { deletingTitle = false }
+            )
+        }
+
         AnimatedVisibility(visible = m != null && scrolled, enter = fadeIn(), exit = fadeOut()) {
             Row(
                 modifier = Modifier
@@ -562,6 +608,21 @@ fun MangaDetailsScreen(
             modifier = Modifier.statusBarsPadding().padding(10.dp)
         )
     }
+}
+
+@Composable
+internal fun RefreshFailedRow(onRetry: () -> Unit) {
+    Text(
+        text = "Couldn't refresh · Retry",
+        color = PurpleAccent,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onRetry)
+            .minimumInteractiveComponentSize()
+    )
 }
 
 @Composable
@@ -630,6 +691,9 @@ private fun ChapterRow(
     onMark: (Boolean) -> Unit,
     onMarkUpTo: () -> Unit,
     showDownload: Boolean = false,
+    /** Shown instead of the chapter number (an imported book: "Volume 2"). */
+    name: String? = null,
+    onDelete: (() -> Unit)? = null,
     download: DownloadState? = null,
     onDownload: () -> Unit = {},
     onRemove: (DownloadState) -> Unit = {}
@@ -649,7 +713,7 @@ private fun ChapterRow(
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                text = if (chapter.chapterNumber > 0f || chapter.title == null) "Chapter ${formatChapterNumber(chapter.chapterNumber)}"
+                text = name ?: if (chapter.chapterNumber > 0f || chapter.title == null) "Chapter ${formatChapterNumber(chapter.chapterNumber)}"
                 else chapter.title.orEmpty(),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
@@ -657,7 +721,7 @@ private fun ChapterRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val subtitle = chapter.title?.takeIf { chapter.chapterNumber > 0f && !it.startsWith("Chapter", ignoreCase = true) }
+            val subtitle = chapter.title?.takeIf { name == null && chapter.chapterNumber > 0f && !it.startsWith("Chapter", ignoreCase = true) }
             if (subtitle != null) {
                 Text(subtitle, fontSize = 12.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -693,6 +757,15 @@ private fun ChapterRow(
                         onMarkUpTo()
                     }
                 )
+                if (onDelete != null) {
+                    DropdownMenuItem(
+                        text = { Text("Delete this book") },
+                        onClick = {
+                            menu = false
+                            onDelete()
+                        }
+                    )
+                }
             }
         }
     }
@@ -757,3 +830,5 @@ val ResumeTarget.label: String
 
 fun formatChapterNumber(n: Float): String =
     if (n % 1f == 0f) n.toInt().toString() else n.toString()
+
+private fun toast(context: android.content.Context, text: String) = android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()

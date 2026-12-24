@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextOverflow
+import com.mangapill.app.data.scraper.LocalScraper
 import com.mangapill.app.data.repository.findChapter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -344,6 +345,12 @@ private fun ReaderContent(
         }
     }
 
+    // The page-turning edges answer at once; double-tap zoom stays in the middle (and anywhere once zoomed).
+    val turnsAtOnce by rememberUpdatedState { at: Offset, size: IntSize ->
+        val third = size.width / 3f
+        paged && tapToTurn && !zoom.isZoomed && (at.x < third || at.x > size.width - third)
+    }
+
     // Pre-fetch the next few pages so page turns are instant.
     LaunchedEffect(pages, currentPage) {
         val loader = context.imageLoader
@@ -440,7 +447,7 @@ private fun ReaderContent(
       Box(
         Modifier
             .fillMaxSize()
-            .zoomable(zoom, onTap = { at, size -> onTap(at, size) }, onOverflow = { overflowHandler(it) })
+            .zoomable(zoom, onTap = { at, size -> onTap(at, size) }, onOverflow = { overflowHandler(it) }, actsAtOnce = { at, size -> turnsAtOnce(at, size) })
       ) {
         when {
             loading -> CircularProgressIndicator(color = PurpleAccent, modifier = Modifier.align(Alignment.Center))
@@ -455,12 +462,12 @@ private fun ReaderContent(
                     icon = Icons.Default.CloudOff,
                     title = if (isOfflineOrSlow) "Slow or Offline Network" else "Couldn't load chapter",
                     message = if (isOfflineOrSlow)
-                        "Network is slow or disconnected. You can retry, or return to read saved chapters from your library."
+                        "Network is slow or disconnected. You can retry, or go back and read saved chapters from your library."
                     else error.orEmpty(),
                     modifier = Modifier.align(Alignment.Center),
                     actionLabel = "Try again",
                     onAction = { reloadTick++ },
-                    secondaryActionLabel = if (isOfflineOrSlow) "Go to Library" else null,
+                    secondaryActionLabel = if (isOfflineOrSlow) "Go back" else null,
                     onSecondaryAction = if (isOfflineOrSlow) onBack else null
                 )
             }
@@ -632,7 +639,8 @@ private fun ReaderContent(
                         Text(it, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Text(
-                        text = "Chapter ${formatChapterNumber(servedNumber)}" + segment?.servedBy?.let { " · from $it" }.orEmpty(),
+                        // Imported books are volumes and chapters named by their files, so their own label is shown.
+                        text = (segment?.chapter?.title?.takeIf { sourceId == LocalScraper.ID } ?: "Chapter ${formatChapterNumber(servedNumber)}") + segment?.servedBy?.let { " · from $it" }.orEmpty(),
                         color = if (title == null) TextPrimary else TextMuted,
                         fontSize = 12.sp,
                         maxLines = 1,
@@ -802,9 +810,21 @@ private fun Scrolls(state: ScrollState, screen: Int, onScroller: (PageScroller?)
 /**
  * The most a page is decoded to when one side has no limit of its own; see pageRequest.
  */
-private fun stripSize(context: Context) = context.resources.displayMetrics.widthPixels to MAX_STRIP_HEIGHT_PX
+private fun stripSize(context: Context) = context.resources.displayMetrics.let {
+    stripDecodeSize(it.widthPixels, (MAX_STRIP_WIDTH.value * it.density).toInt())
+}
 
-private fun wideSize(context: Context) = MAX_STRIP_HEIGHT_PX to context.resources.displayMetrics.heightPixels
+private fun wideSize(context: Context) = wideDecodeSize(context.resources.displayMetrics.heightPixels)
+
+/** A strip is decoded no wider than it is drawn, and no taller than keeps the bitmap drawable. */
+internal fun stripDecodeSize(screenWidth: Int, widestStrip: Int): Pair<Int, Int> {
+    val width = minOf(screenWidth, widestStrip).coerceAtLeast(1)
+    return width to minOf(MAX_STRIP_HEIGHT_PX, MAX_PAGE_PIXELS / width)
+}
+
+/** The same for a page as tall as the screen that scrolls sideways. */
+internal fun wideDecodeSize(screenHeight: Int): Pair<Int, Int> =
+    minOf(MAX_STRIP_HEIGHT_PX, MAX_PAGE_PIXELS / screenHeight.coerceAtLeast(1)) to screenHeight
 
 @Composable
 private fun PageImageView(
@@ -894,6 +914,9 @@ private const val SCREENFUL = 0.85f
 /** Tallest a webtoon strip is decoded: at screen width this stays well under the 100 MB Android will draw. */
 private const val MAX_STRIP_HEIGHT_PX = 12_000
 
+/** 80 MB as a bitmap: Android refuses to draw one over 100 MB and closes the app. */
+private const val MAX_PAGE_PIXELS = 20_000_000
+
 /**
  * A page fetched ahead of time. Decoded at the size it will be shown (the screen; webtoon strips to the
  * screen's width): unsized, a prefetch decoded the full original, and a long strip at that size is the
@@ -907,7 +930,8 @@ private fun prefetchRequest(context: Context, page: PageImage, webtoon: Boolean,
         .apply {
             page.referer?.let { addHeader("Referer", it) }
             if (keepInMemory) {
-                size(metrics.widthPixels, if (webtoon) MAX_STRIP_HEIGHT_PX else metrics.heightPixels)
+                val (width, height) = if (webtoon) stripSize(context) else metrics.widthPixels to metrics.heightPixels
+                size(width, height)
                 scale(coil.size.Scale.FIT)
             } else {
                 // Downloaded to disk; the decode that follows is a throwaway thumbnail.

@@ -5,10 +5,15 @@ import com.mangapill.app.data.model.Chapter
 import com.mangapill.app.data.model.Manga
 import com.mangapill.app.data.model.PageImage
 import com.mangapill.app.data.model.SearchFilters
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.json.JSONArray
 import org.jsoup.Jsoup
 import org.junit.After
@@ -17,6 +22,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 class FetchingTest {
     private val http = MockWebServer().apply { start() }
@@ -70,6 +76,23 @@ class FetchingTest {
         assertEquals("page", details.await().title)
         assertEquals("page", chapters.await().single().id)
         assertEquals(1, http.requestCount)
+    }
+
+    @Test fun anOversizedAnswerIsRefusedAndNotAskedForAgain() {
+        val huge = Buffer().write(ByteArray(BaseScraper.MAX_BODY_BYTES.toInt() + 1))
+        http.enqueue(MockResponse().setChunkedBody(huge, 64 * 1024))
+        val e = assertThrows(ScraperException::class.java) { runBlocking { Site().text() } }
+        assertTrue(e.message.orEmpty().contains("too large"))
+        assertEquals(1, http.requestCount)
+    }
+
+    @Test fun cancellingStopsABodyStillArriving() = runBlocking {
+        http.enqueue(MockResponse().setBody("x".repeat(2_000)).throttleBody(10, 100, TimeUnit.MILLISECONDS))
+        val reading = launch(Dispatchers.IO) { Site().text() }
+        delay(500)
+        val started = System.nanoTime()
+        reading.cancelAndJoin()
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 5_000)
     }
 
     @Test fun technicalErrorsAreNotShownAsTheyAre() {

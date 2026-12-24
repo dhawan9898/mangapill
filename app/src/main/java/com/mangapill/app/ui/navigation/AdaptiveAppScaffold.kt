@@ -129,17 +129,21 @@ fun AdaptiveAppScaffold(
     Box(Modifier.fillMaxSize()) {
         LiquidBackground()
 
-        if (isTablet) {
-            Row(Modifier.fillMaxSize()) {
+        // One call site for [content]: a second one would drop all its state (the reader's page, scroll
+        // positions) whenever rotating or resizing crosses the tablet width.
+        Row(Modifier.fillMaxSize()) {
+            if (isTablet) {
                 AnimatedVisibility(visible = showBar, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
                     GlassRail(currentRoute, navigate)
                 }
-                Box(Modifier.weight(1f).fillMaxHeight()) { content() }
             }
-        } else {
-            CompositionLocalProvider(LocalBottomBarInset provides if (showBar) 84.dp else 0.dp) {
-                content()
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                CompositionLocalProvider(LocalBottomBarInset provides if (!isTablet && showBar) 84.dp else 0.dp) {
+                    content()
+                }
             }
+        }
+        if (!isTablet) {
             AnimatedVisibility(
                 visible = showBar,
                 enter = slideInVertically(spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),

@@ -8,6 +8,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
+import kotlinx.coroutines.flow.first
 import com.mangapill.app.MainActivity
 import com.mangapill.app.MangapillApp
 import com.mangapill.app.data.local.*
@@ -148,6 +149,29 @@ class ScreenshotsTest {
     @Test @Config(qualifiers = "w320dp-h568dp-port-xhdpi", fontScale = 1.3f) fun smallUpdates() = updatesTour("52")
     @Test fun lightUpdates() { app.repository.prefs.setTheme(AppTheme.LIGHT); updatesTour("53") }
 
+    private fun seedImport() = runBlocking {
+        val png = java.io.ByteArrayOutputStream().also {
+            android.graphics.Bitmap.createBitmap(200, 300, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF3A6EA5.toInt()) }
+                .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        val zip = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(zip).use { z -> z.putNextEntry(java.util.zip.ZipEntry("1.png")); z.write(png); z.closeEntry() }
+        fun file(name: String, bytes: ByteArray) = object : com.mangapill.app.data.imports.ImportSource {
+            override fun name() = name
+            override fun size() = bytes.size.toLong()
+            override fun open() = java.io.ByteArrayInputStream(bytes)
+        }
+        val local = app.repository.local!!
+        local.import(listOf(file("Paper Moon v01.cbz", zip.toByteArray()), file("Scan.pdf", "%PDF-1.7".toByteArray())))
+        kotlinx.coroutines.withTimeout(20_000) { local.status.first { !it.running } }
+    }
+    private fun deviceTour(prefix: String) {
+        seed(); seedImport(); launch(); tap("Library"); settle()
+        step("$prefix-on-device") { tap("On device"); settle(); tap("On device") }
+    }
+    @Test fun onDevice() = deviceTour("60")
+    @Test @Config(qualifiers = "w320dp-h568dp-port-xhdpi", fontScale = 1.3f) fun smallOnDevice() = deviceTour("61")
+    @Test fun onDeviceEmpty() { seed(); launch(); tap("Library"); settle(); step("62-on-device-empty") { tap("On device") } }
     @Test fun libraryEmpty() { seed(history = false); launch(); tap("Library"); settle(); shot("12-library-empty") }
     @Test fun details() {
         seed(); launch(); tap("Library"); settle(); tap("Lantern Keeper"); settle(12000); shot("13-details")

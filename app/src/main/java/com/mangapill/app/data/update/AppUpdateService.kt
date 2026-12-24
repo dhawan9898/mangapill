@@ -4,8 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
+import com.mangapill.app.data.ErrorReporter
+import com.mangapill.app.data.appScope
 import com.mangapill.app.data.scraper.BaseScraper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -25,7 +32,51 @@ data class UpdateInfo(
     val publishedAt: String?
 )
 
+/** Where the download of an update stands. */
+sealed interface UpdateDownload {
+    data object Idle : UpdateDownload
+    data class Running(val progress: Float) : UpdateDownload
+    /** Downloaded and handed to the installer. */
+    data object Downloaded : UpdateDownload
+    data class Failed(val error: Throwable) : UpdateDownload
+}
+
+/** Downloads one update at a time in [scope], which no screen owns: leaving Settings does not stop it. */
+class UpdateDownloader(private val scope: CoroutineScope) {
+    private val _state = MutableStateFlow<UpdateDownload>(UpdateDownload.Idle)
+    val state: StateFlow<UpdateDownload> = _state
+
+    /** Starts [download] unless one is running. It reports its progress from 0 to 1. */
+    fun start(download: suspend (onProgress: (Float) -> Unit) -> Result<Unit>) {
+        synchronized(this) {
+            if (_state.value is UpdateDownload.Running) return
+            _state.value = UpdateDownload.Running(0f)
+        }
+        scope.launch {
+            try {
+                val result = download { _state.value = UpdateDownload.Running(it) }
+                _state.value = result.fold({ UpdateDownload.Downloaded }, { UpdateDownload.Failed(it) })
+            } catch (e: CancellationException) {
+                _state.value = UpdateDownload.Idle
+                throw e
+            }
+        }
+    }
+}
+
 object AppUpdateService {
+
+    val downloader by lazy { UpdateDownloader(appScope("app-update")) }
+
+    /** [downloadAndInstallApk] in the app's own scope, followed through [downloader]. */
+    fun startDownload(context: Context, info: UpdateInfo) {
+        val app = context.applicationContext
+        downloader.start { onProgress ->
+            downloadAndInstallApk(app, info.apkUrl, info.size, onProgress).onFailure {
+                ErrorReporter.report("update", "Update failed: ${it.message}", it)
+            }
+        }
+    }
 
     /**
      * Checks GitHub releases for a newer version of the application.
@@ -188,7 +239,7 @@ object AppUpdateService {
                 }
                 context.startActivity(intent)
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     /**

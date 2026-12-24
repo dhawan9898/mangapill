@@ -49,35 +49,49 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
 
     // ---- Lists ----------------------------------------------------------------------------------
 
-    /** Where page N of a search is, as the page before it said ("next" link). */
-    private val searchPages = ConcurrentHashMap<String, String>()
+    /** Where page N of a list is, as the page before it said ("next" link). */
+    private val nextPages = ConcurrentHashMap<String, String>()
 
     override suspend fun search(filters: SearchFilters): List<Manga> = searchPage(filters, 1)
 
+    /** With no query these are the pages of [getPopular]'s list. */
     override suspend fun searchPage(filters: SearchFilters, page: Int): List<Manga> {
         val q = filters.query.trim()
-        if (q.isEmpty()) return if (page <= 1) getPopular() else emptyList()
-        var url = searchPages["$page:$q"]
-        var at = page
-        if (url == null) {
+        if (q.isEmpty()) return if (page <= 1) getPopular() else popularPage(page)
+        val found = pageOf("search:$q", page) {
             val template = searchTemplate() ?: throw ScraperException("$sourceName does not offer search")
-            url = expandSearch(template, q)
-            at = 1
+            expandSearch(template, q)
         }
+        return found?.let { toMangas(it) }.orEmpty()
+    }
+
+    private suspend fun popularPage(page: Int): List<Manga> {
+        val link = popularLink(root())
+        val found = pageOf("popular", page) { link ?: server.url } ?: return emptyList()
+        return if (link == null) rootTitles(found) else toMangas(found)
+    }
+
+    /** Page [page] of the list that starts at [first], following "next" links; null past its end. */
+    private suspend fun pageOf(list: String, page: Int, first: suspend () -> String): OpdsFeed? {
+        val known = nextPages["$page:$list"]
+        var url = known ?: first()
         // Not seen yet (the results came from the cache, or the server was set up again): walk there.
+        var at = if (known == null) 1 else page
         while (at < page) {
-            url = feed(url!!).next?.href ?: return emptyList()
+            url = feed(url).next?.href ?: return null
             at++
         }
-        val found = feed(url!!)
-        found.next?.href?.takeIf { it != url }?.let { searchPages["${page + 1}:$q"] = it }
-        return toMangas(found)
+        val found = feed(url)
+        found.next?.href?.takeIf { it != url }?.let { nextPages["${page + 1}:$list"] = it }
+        return found
     }
+
+    private fun popularLink(root: OpdsFeed): String? =
+        root.link(OpdsLink.REL_SORT_POPULAR)?.href ?: pickNavigation(root, POPULAR_HINTS, exclude = LATEST_HINTS)
 
     override suspend fun getPopular(): List<Manga> {
         val root = root()
-        val link = root.link(OpdsLink.REL_SORT_POPULAR)?.href ?: pickNavigation(root, POPULAR_HINTS, exclude = LATEST_HINTS)
-        return link?.let { list(it) } ?: rootTitles(root)
+        return popularLink(root)?.let { list(it) } ?: rootTitles(root)
     }
 
     override suspend fun getLatestUpdates(): List<Manga> {
@@ -135,12 +149,14 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
             return listOf(Chapter(id = sourceMangaId.removePrefix("b:"), mangaId = sourceMangaId, chapterNumber = 1f))
         }
         val url = server.fromId(sourceMangaId.removePrefix("s:"))
-        var (entries, downloadsOnly) = readableEntries(url)
+        // Shared by all the feeds of this title, so none is read twice.
+        val visited = HashSet<String>()
+        var (entries, downloadsOnly) = readableEntries(url, visited)
 
         // Some servers nest one more level (series → volumes → books). Descend once.
         if (entries.isEmpty()) {
             val children = feed(url).entries.mapNotNull { it.feedLink?.href }.distinct().take(MAX_CHILD_FEEDS)
-            val nested = children.map { readableEntries(it) }
+            val nested = children.map { readableEntries(it, visited) }
             entries = nested.flatMap { it.entries }
             downloadsOnly = downloadsOnly || nested.any { it.hasDownloads }
         }
@@ -164,14 +180,14 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
 
     /**
      * Readable entries of [url], following "next" links through every page of the feed, and whether
-     * the feed had books that can only be downloaded as an archive.
+     * the feed had books that can only be downloaded as an archive. A URL in [visited] is not read
+     * again (a "next" link that loops).
      */
-    private suspend fun readableEntries(url: String): Readable {
+    private suspend fun readableEntries(url: String, visited: MutableSet<String>): Readable {
         val out = ArrayList<OpdsEntry>()
-        val visited = HashSet<String>()
         var next: String? = url
         var downloads = false
-        while (next != null && visited.add(next) && visited.size <= MAX_PAGES) {
+        while (next != null && visited.size < MAX_PAGES && visited.add(next)) {
             val page = feed(next)
             out += page.entries.filter { it.isReadable }
             downloads = downloads || page.entries.any { e -> !e.isReadable && e.links.any { it.isAcquisition } }
@@ -254,8 +270,9 @@ class OpdsScraper(val server: OpdsServer) : BaseScraper() {
         private const val ACCEPT_FEED =
             "application/atom+xml;profile=opds-catalog, application/opds+json, application/atom+xml;q=0.9, application/json;q=0.8, */*;q=0.5"
         private const val ROOT_TTL_MS = 5 * 60_000L
-        private const val MAX_PAGES = 50
-        private const val MAX_CHILD_FEEDS = 40
+        /** Stops for a feed that never ends: pages read for one title, and folders looked into. */
+        private const val MAX_PAGES = 1_000
+        private const val MAX_CHILD_FEEDS = 500
         private const val MAX_STREAMED_PAGES = 5_000
 
         // Komga, Kavita, Stump and Codex name their root entries this way.

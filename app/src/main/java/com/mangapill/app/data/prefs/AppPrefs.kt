@@ -72,7 +72,7 @@ class AppPrefs(context: Context) {
     /** Keeps [server] as one that was removed, so adding it again gives it the same id (see [reconnected]). */
     fun rememberRemoved(server: OpdsServer) {
         val gone = OpdsServer.listFromJson(sp.getString(KEY_OPDS_REMOVED, null)).filterNot { it.id == server.id } +
-            server.copy(username = "", password = "")
+            server.copy(username = "", password = "", sealedPassword = "")
         sp.edit().putString(KEY_OPDS_REMOVED, OpdsServer.listToJson(gone.takeLast(10))).apply()
     }
 

@@ -2,17 +2,27 @@ package com.mangapill.app.data.download
 
 import com.mangapill.app.data.model.Chapter
 import com.mangapill.app.data.model.PageImage
+import com.mangapill.app.data.opds.OpdsServer
+import com.mangapill.app.data.scraper.OwnServerCalls
+import com.mangapill.app.data.scraper.SourceRegistry
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class ChapterDownloadsTest {
@@ -152,6 +162,85 @@ class ChapterDownloadsTest {
         run.join()
         assertEquals(DownloadState.Queued, d.state())
         assertEquals(1, d.pendingCount())
+    }
+
+    /** A chapter folder whose marker reads [marker], with only the pages in [present]. */
+    private fun saved(root: File, marker: String, vararg present: String): File {
+        val dir = File(root, ChapterDownloads(tmp()).keyOf("s", "m", "c"))
+        dir.mkdirs()
+        present.forEach { File(dir, it).writeBytes(jpeg) }
+        File(dir, "pages").writeText(marker)
+        return dir
+    }
+
+    @Test fun aChapterMissingPagesIsNotDownloadedAfterARestart() {
+        val root = tmp()
+        val dir = saved(root, "3", "0001")
+        val d = ChapterDownloads(root, site())
+        wait { !dir.exists() || d.state() != null }
+        assertEquals(null, d.state())
+        d.start()
+        wait { d.state() == DownloadState.Done }
+    }
+
+    @Test fun aHalfWrittenMarkerLeavesTheChapterQueued() {
+        val root = tmp()
+        // The app closed while the chapter was being finished: its queue entry is still there.
+        ChapterDownloads(root, site(), onQueued = {}).start()
+        val queue = File(root, ".queue")
+        wait { queue.listFiles().orEmpty().any { it.name.endsWith(".json") } }
+        val dir = saved(root, "", "0001", "0002", "0003")
+        val d = ChapterDownloads(root, site(), onQueued = {})
+        d.loader = { _, _, _ -> pages }
+        wait { d.state() != null }
+        assertEquals(DownloadState.Queued, d.state())
+        kotlinx.coroutines.runBlocking { d.runQueue() }
+        assertEquals(DownloadState.Done, d.state())
+        assertEquals("3", File(dir, "pages").readText())
+    }
+
+    @Test fun aChapterThatLostAPageCanBeDownloadedAgain() {
+        val root = tmp()
+        val d = ChapterDownloads(root, site())
+        d.start()
+        wait { d.state() == DownloadState.Done }
+        val page = File(root, "${d.keyOf("s", "m", "c")}/0002")
+        page.delete()
+        d.start()
+        wait { page.isFile && d.state() == DownloadState.Done }
+    }
+
+    @Test fun aSlowPageFromTheReadersOwnServerIsNotCutOff() {
+        val http = MockWebServer()
+        http.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) =
+                MockResponse().setBody(Buffer().write(jpeg)).setBodyDelay(700, TimeUnit.MILLISECONDS)
+        }
+        http.start()
+        try {
+            SourceRegistry.setOpdsServers(listOf(OpdsServer("t", "Home", http.url("/opds").toString())))
+            val client = OkHttpClient.Builder().callTimeout(300, TimeUnit.MILLISECONDS).build()
+            val d = ChapterDownloads(tmp(), client)
+            d.download("s", "m", ch, listOf(ch)) { listOf(PageImage(1, http.url("/1.jpg").toString())) }
+            wait { d.state() == DownloadState.Done || d.state() is DownloadState.Failed }
+            assertEquals(DownloadState.Done, d.state())
+        } finally {
+            SourceRegistry.setOpdsServers(emptyList())
+            http.shutdown()
+        }
+    }
+
+    @Test fun onlyTheReadersOwnServersLoseTheTimeLimit() {
+        try {
+            SourceRegistry.setOpdsServers(listOf(OpdsServer("t", "Home", "http://home.test:8080/opds")))
+            val calls = OwnServerCalls(OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build())
+            fun limit(url: String) = calls.newCall(Request.Builder().url(url).build()).timeout().timeoutNanos()
+            assertEquals(0L, limit("http://home.test:8080/page/1"))
+            assertEquals(TimeUnit.SECONDS.toNanos(30), limit("http://home.test:9090/page/1"))
+            assertEquals(TimeUnit.SECONDS.toNanos(30), limit("https://img.test/1.jpg"))
+        } finally {
+            SourceRegistry.setOpdsServers(emptyList())
+        }
     }
 
     @Test fun removingEverythingLeavesNothingBehind() {

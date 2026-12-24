@@ -2,6 +2,7 @@ package com.mangapill.app.data.repository
 
 import com.mangapill.app.data.model.Chapter
 import com.mangapill.app.data.model.Manga
+import com.mangapill.app.data.scraper.LocalScraper
 
 private val BRACKETS = Regex("[(\\[{]([^)\\]}]*)[)\\]}]")
 private val LABELS = setOf(
@@ -67,7 +68,7 @@ internal fun uniqueChapters(chapters: List<Chapter>): List<Chapter> = chapters.d
  * One entry per series: of the entries that share a [Manga.key], or a title ([normalizeTitle]; the
  * same series saved from two sources), the one with the highest [stamp] (most recently updated)
  * survives. Order is kept. A title with no letters or digits has no name to compare and is only
- * matched by key.
+ * matched by key, and so is an imported one: the reader's files are not a copy of a website's title.
  */
 internal fun <T> dedupeSeries(items: List<T>, manga: (T) -> Manga, stamp: (T) -> Long): List<T> {
     val best = HashMap<String, T>()
@@ -75,7 +76,7 @@ internal fun <T> dedupeSeries(items: List<T>, manga: (T) -> Manga, stamp: (T) ->
     for (item in items) {
         val m = manga(item)
         val name = normalizeTitle(m.title)
-        val id = if (name.isNotEmpty()) "t:$name" else "k:${m.key}"
+        val id = if (name.isNotEmpty() && m.sourceId != LocalScraper.ID) "t:$name" else "k:${m.key}"
         ids += id
         val current = best[id]
         if (current == null || stamp(item) > stamp(current)) best[id] = item

@@ -1,5 +1,12 @@
 package com.mangapill.app.ui.screens.details
 
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalContext
+import com.mangapill.app.data.ErrorText
+import com.mangapill.app.data.download.DownloadSettings
+import com.mangapill.app.ui.components.StateMessage
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -77,14 +84,22 @@ internal fun MoveSourcePanel(manga: Manga, repository: MangaRepository, onClose:
     var asked by rememberSaveable { mutableStateOf(manga.title) }
     var results by remember { mutableStateOf<List<MoveCandidate>?>(null) }
     var busy by remember { mutableStateOf(false) }
+    // The move itself: leaving in the middle would keep the old page up after the series has gone.
+    var moving by remember { mutableStateOf(false) }
+    var offline by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
     var message by remember { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf<Picked?>(null) }
     val scope = rememberCoroutineScope()
-    BackHandler(onBack = onClose)
+    BackHandler { if (!moving) onClose() }
 
-    LaunchedEffect(asked) {
+    LaunchedEffect(asked, attempt) {
         results = null
-        results = repository.findMoveCandidates(manga, asked)
+        val found = repository.findMoveCandidates(manga, asked)
+        // A source that fails counts as having nothing, so without a connection "nothing" means nothing.
+        offline = found.isEmpty() && !DownloadSettings.get(context).isOnline()
+        results = found
     }
 
     fun pick(candidate: MoveCandidate) {
@@ -118,7 +133,7 @@ internal fun MoveSourcePanel(manga: Manga, repository: MangaRepository, onClose:
     ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Move to another source", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
-            IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Close", tint = TextPrimary) }
+            MoveCloseButton(moving, onClose)
         }
         OutlinedTextField(
             value = query,
@@ -138,30 +153,7 @@ internal fun MoveSourcePanel(manga: Manga, repository: MangaRepository, onClose:
         message?.let { Text(it, color = PurpleAccent, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
         val found = results
         Box(Modifier.fillMaxSize()) {
-            when {
-                found == null -> CircularProgressIndicator(color = PurpleAccent, modifier = Modifier.align(Alignment.Center))
-                found.isEmpty() -> Text(
-                    "No other source has it under that name. Try another spelling.",
-                    color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 24.dp)
-                )
-                else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
-                    items(found, key = { it.manga.key }) { candidate ->
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { pick(candidate) }.padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            MangaCover(candidate.manga, Modifier.width(48.dp).height(68.dp).clip(RoundedCornerShape(8.dp)))
-                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                Text(candidate.manga.title, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    candidate.sourceName + if (candidate.match == SAME_NAME) " · same name" else "",
-                                    color = TextSecondary, fontSize = 12.sp
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            MoveResults(found, offline, onRetry = { attempt++ }, onPick = ::pick)
             if (busy) CircularProgressIndicator(color = PurpleAccent, modifier = Modifier.align(Alignment.Center))
         }
     }
@@ -178,14 +170,59 @@ internal fun MoveSourcePanel(manga: Manga, repository: MangaRepository, onClose:
             onConfirm = {
                 picked = null
                 busy = true
+                moving = true
                 scope.launch {
                     val moved = repository.moveSeries(manga, choice.candidate.manga, choice.chapters)
                     busy = false
+                    moving = false
                     if (moved) onMoved(choice.candidate.manga) else message = "Could not move it. Nothing was changed."
                 }
             },
             onDismiss = { picked = null }
         )
+    }
+}
+
+@Composable
+internal fun MoveCloseButton(moving: Boolean, onClose: () -> Unit) {
+    IconButton(onClick = onClose, enabled = !moving) {
+        Icon(Icons.Default.Close, contentDescription = "Close", tint = if (moving) TextMuted else TextPrimary)
+    }
+}
+
+/** What the other sources have: still looking (null), nothing, no connection, or the titles to pick from. */
+@Composable
+internal fun BoxScope.MoveResults(found: List<MoveCandidate>?, offline: Boolean, onRetry: () -> Unit, onPick: (MoveCandidate) -> Unit) {
+    when {
+        found == null -> CircularProgressIndicator(color = PurpleAccent, modifier = Modifier.align(Alignment.Center))
+        found.isEmpty() && offline -> StateMessage(
+            icon = Icons.Default.CloudOff,
+            title = "Couldn't search",
+            message = ErrorText.OFFLINE,
+            actionLabel = "Try again",
+            onAction = onRetry
+        )
+        found.isEmpty() -> Text(
+            "No other source has it under that name. Try another spelling.",
+            color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 24.dp)
+        )
+        else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
+            items(found, key = { it.manga.key }) { candidate ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPick(candidate) }.padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MangaCover(candidate.manga, Modifier.width(48.dp).height(68.dp).clip(RoundedCornerShape(8.dp)))
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(candidate.manga.title, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            candidate.sourceName + if (candidate.match == SAME_NAME) " · same name" else "",
+                            color = TextSecondary, fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

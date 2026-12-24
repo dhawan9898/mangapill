@@ -3,6 +3,8 @@ package com.mangapill.app.data.sync
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -81,7 +83,10 @@ class CloudSync(
     private val configured = base.startsWith("https://") && publicKey.length > 20
     private val scope = com.mangapill.app.data.appScope("sync", kotlinx.coroutines.Dispatchers.Default)
     private val lock = Mutex()
+    /** The wait before a scheduled sync. */
     private var pending: Job? = null
+    /** Scheduled syncs whose wait is over. Only signing out cancels these: see [schedule]. */
+    private val running = SupervisorJob(scope.coroutineContext[Job])
     @Volatile private var applying = false
 
     private class Session(val accessToken: String, val refreshToken: String, val expiresAt: Long, val userId: String, val email: String)
@@ -283,6 +288,8 @@ class CloudSync(
         val state = JSONObject()
         // What the server refused was never agreed on.
         for ((kind, value) in merged) if (value != null && kind !in refused) state.put(kind, value)
+        // Signed out while it was written: nothing was agreed on for whoever signs in next.
+        if (session?.userId != userId) return
         store.set(BASE, JSONObject().put("user", userId).put("state", state).toString())
         store.set(OWNER, userId)
         store.set(REPLACING, null)
@@ -295,10 +302,11 @@ class CloudSync(
     suspend fun syncNow() {
         if (!configured || session == null) return
         lock.withLock {
-            if (session == null || store.get(ASKING) != null) return
+            val userId = session?.userId ?: return
+            if (store.get(ASKING) != null) return
             _status.update { it.copy(syncing = true) }
             try {
-                runSync()
+                if (!mustAsk(userId)) runSync()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -316,26 +324,47 @@ class CloudSync(
         pending?.cancel()
         pending = scope.launch {
             delay(delayMs)
-            syncNow()
+            // A job of its own: a later change cancels only a wait. A sync cut off between the upload
+            // and saving BASE would later bring back titles removed since.
+            scope.launch(running) { syncNow() }
         }
     }
 
     // ---- account ------------------------------------------------------------------------------
 
-    /** After a sign-in: asks first when the library here belongs to another account, otherwise syncs. */
-    private suspend fun begin(signedIn: Session) {
+    /**
+     * Under [lock]. True, and nothing may be synced, when the library here is another account's and the
+     * reader has not said what to do with it. Every sync asks this: the sign-in's own check may have
+     * failed, or the app may have been closed right after it.
+     */
+    private suspend fun mustAsk(userId: String): Boolean {
+        val owner = store.get(OWNER)
+        if (owner == null || owner == userId || store.get(REPLACING) == userId) return false
+        val foreign = read().any { (kind, value) ->
+            when (collections[kind]) {
+                is CollectionSpec.Records -> (value as? JSONArray)?.length() ?: 0
+                is CollectionSpec.Lookup -> (value as? JSONObject)?.length() ?: 0
+                else -> 0
+            } > 0
+        }
+        // Signed out or switched while reading.
+        if (session?.userId != userId) return true
+        if (foreign) {
+            store.set(ASKING, userId)
+            _status.update { it.copy(otherAccountsLibrary = true) }
+        } else {
+            // Nothing here to mix up: from now on the library is this account's.
+            store.set(OWNER, userId)
+        }
+        return foreign
+    }
+
+    /** After a sign-in: whatever was chosen before no longer counts; then syncs, or asks first. */
+    private suspend fun begin() {
         lock.withLock {
-            val owner = store.get(OWNER)
-            val foreign = owner != null && owner != signedIn.userId && read().any { (kind, value) ->
-                when (collections[kind]) {
-                    is CollectionSpec.Records -> (value as? JSONArray)?.length() ?: 0
-                    is CollectionSpec.Lookup -> (value as? JSONObject)?.length() ?: 0
-                    else -> 0
-                } > 0
-            }
-            store.set(ASKING, if (foreign) signedIn.userId else null)
+            store.set(ASKING, null)
             store.set(REPLACING, null)
-            _status.update { it.copy(otherAccountsLibrary = foreign) }
+            _status.update { it.copy(otherAccountsLibrary = false) }
         }
         syncNow()
     }
@@ -354,8 +383,8 @@ class CloudSync(
     /** Throws [CloudException] with a message for the user when the sign-in is refused. */
     suspend fun signIn(email: String, password: String) {
         val body = JSONObject().put("email", email.trim()).put("password", password)
-        val signedIn = adopt(request("/auth/v1/token?grant_type=password", "POST", body)) ?: throw CloudException("Sign-in failed. Try again.")
-        begin(signedIn)
+        adopt(request("/auth/v1/token?grant_type=password", "POST", body)) ?: throw CloudException("Sign-in failed. Try again.")
+        begin()
     }
 
     /** Creates the account. True: a confirmation email was sent; sign in after opening it. */
@@ -370,13 +399,15 @@ class CloudSync(
         if (identities != null && identities.length() == 0) {
             throw CloudException("This email already has an account. Sign in with its password instead.")
         }
-        begin(adopt(response) ?: return true)
+        adopt(response) ?: return true
+        begin()
         return false
     }
 
     suspend fun signOut() {
         val bearer = session?.accessToken
         pending?.cancel()
+        running.cancelChildren()
         forget()
         if (bearer != null) runCatching { request("/auth/v1/logout", "POST", token = bearer) }
     }
@@ -391,7 +422,8 @@ class CloudSync(
         } catch (_: Exception) {
             request("/auth/v1/verify", "POST", bodyEmail)
         }
-        begin(adopt(res) ?: throw CloudException("Verification failed. Invalid or expired code."))
+        adopt(res) ?: throw CloudException("Verification failed. Invalid or expired code.")
+        begin()
     }
 
     /** Resends the signup confirmation email / code. */

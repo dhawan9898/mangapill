@@ -56,6 +56,7 @@ import coil.imageLoader
 import com.mangapill.app.data.model.ReaderMode
 import com.mangapill.app.data.repository.MangaRepository
 import com.mangapill.app.data.update.AppUpdateService
+import com.mangapill.app.data.update.UpdateDownload
 import com.mangapill.app.data.update.UpdateInfo
 import com.mangapill.app.ui.components.ActionRow
 import com.mangapill.app.ui.components.CardDivider
@@ -72,6 +73,7 @@ import com.mangapill.app.ui.theme.PurpleAccent
 import com.mangapill.app.ui.theme.TextMuted
 import com.mangapill.app.ui.theme.TextPrimary
 import com.mangapill.app.ui.theme.TextSecondary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -125,9 +127,16 @@ fun SettingsScreen(repository: MangaRepository) {
     val updateInfo by appUpdates.available.collectAsState()
     val autoUpdates by appUpdates.automatic.collectAsState()
     var updateChecking by remember { mutableStateOf(false) }
-    var updateDownloading by remember { mutableStateOf(false) }
-    var updateProgress by remember { mutableStateOf<Float?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
+    // The download belongs to the app, not to this screen: it carries on when the reader leaves.
+    val download by AppUpdateService.downloader.state.collectAsState()
+    val updateDownloading = download is UpdateDownload.Running
+    val updateProgress = (download as? UpdateDownload.Running)?.progress
+    val downloadStatus = when (val d = download) {
+        is UpdateDownload.Downloaded -> "Update downloaded. Opening the installer…"
+        is UpdateDownload.Failed -> "Update failed: ${com.mangapill.app.data.ErrorText.describeUpdate(d.error)}"
+        else -> null
+    }
 
     val scroll = rememberScrollState()
     // Once per release: coming back to Settings keeps the place.
@@ -182,31 +191,13 @@ fun SettingsScreen(repository: MangaRepository) {
                             )
                             Text("Downloading: ${(pct * 100).toInt()}%", color = TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                         }
-                        updateStatus?.takeIf { it.startsWith("Update") }?.let {
+                        downloadStatus?.let {
                             Text(it, color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
                         }
                         Spacer(Modifier.height(10.dp))
                         PillButton(
                             label = if (updateDownloading) "Downloading…" else "Download & install",
-                            onClick = {
-                                if (!updateDownloading) {
-                                    scope.launch {
-                                        updateDownloading = true
-                                        updateProgress = 0f
-                                        val res = AppUpdateService.downloadAndInstallApk(context, info.apkUrl, info.size) { pct ->
-                                            updateProgress = pct
-                                        }
-                                        if (res.isFailure) {
-                                            updateStatus = "Update failed: ${com.mangapill.app.data.ErrorText.describeUpdate(res.exceptionOrNull())}"
-                                            com.mangapill.app.data.ErrorReporter.report("update", "Update failed: ${res.exceptionOrNull()?.message}", res.exceptionOrNull())
-                                        } else {
-                                            updateStatus = "Update downloaded. Opening the installer…"
-                                        }
-                                        updateDownloading = false
-                                        updateProgress = null
-                                    }
-                                }
-                            },
+                            onClick = { AppUpdateService.startDownload(context, info) },
                             icon = Icons.Outlined.CloudDownload,
                             background = PurpleAccent,
                             contentColor = Color.White,
@@ -449,6 +440,8 @@ fun SettingsScreen(repository: MangaRepository) {
                                 val info = AppUpdateService.checkForUpdate("dhawan9898/mangapill", version)
                                 appUpdates.record(info)
                                 if (info == null) updateStatus = "Mangapill is up to date."
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 updateStatus = "Could not check for updates: ${com.mangapill.app.data.ErrorText.describeUpdate(e)}"
                                 com.mangapill.app.data.ErrorReporter.report("update", "Update check failed: ${e.message}", e)
@@ -467,7 +460,8 @@ fun SettingsScreen(repository: MangaRepository) {
                     autoUpdates,
                     appUpdates::setAutomatic
                 )
-                updateStatus?.takeIf { updateInfo == null || !it.startsWith("Update") }?.let { text ->
+                // With no release card above, the download's outcome is told here.
+                (updateStatus ?: downloadStatus.takeIf { updateInfo == null })?.let { text ->
                     CardDivider()
                     Text(
                         text,

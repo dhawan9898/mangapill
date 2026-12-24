@@ -5,6 +5,7 @@ import com.mangapill.app.data.local.SeriesUpdateEntity
 import com.mangapill.app.data.model.Chapter
 import com.mangapill.app.data.model.Manga
 import com.mangapill.app.data.repository.MangaRepository
+import com.mangapill.app.data.scraper.LocalScraper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -32,7 +33,8 @@ class SeriesUpdates(
         if (!repository.isOnline()) return UpdateCheck(offline = true)
         val known = db.updatesDao().getAll().associateBy { it.mangaId }
         val followed = repository.library().first()
-            .filter { it.status.followed }
+            // Imported files get no new chapters from anywhere.
+            .filter { it.status.followed && it.manga.sourceId != LocalScraper.ID }
             .map { it.manga }
             // Longest unchecked first: a check that Android cuts short carries on next time.
             .sortedBy { known[it.key]?.checkedAt ?: 0L }

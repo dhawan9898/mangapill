@@ -20,7 +20,9 @@ import org.junit.Test
 import java.io.IOException
 
 class ErrorReporterTest {
-    private val kv = HashMap<String, String>()
+    private val kv = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** The threads that wrote to the store. */
+    private val writers = java.util.concurrent.CopyOnWriteArrayList<Thread>()
     private val sent = ArrayList<JSONArray>()
     private val auth = ArrayList<String?>()
     private var online = true
@@ -39,7 +41,10 @@ class ErrorReporterTest {
         "https://project.supabase.test", "k".repeat(40), "1.0.20", "Android 17 (samsung SM-S928U1)",
         object : KeyValueStore {
             override fun get(key: String) = kv[key]
-            override fun set(key: String, value: String?) { if (value == null) kv.remove(key) else kv[key] = value }
+            override fun set(key: String, value: String?) {
+                writers += Thread.currentThread()
+                if (value == null) kv.remove(key) else kv[key] = value
+            }
         },
         { token }, OkHttpClient.Builder().addInterceptor(server).build()
     )
@@ -101,6 +106,24 @@ class ErrorReporterTest {
         for (busy in listOf(429, 408)) { code = busy; ErrorReporter.flush(); assertTrue(kv["error_queue"]!!.contains("disk full")) }
         code = 400; ErrorReporter.flush()
         assertNull("refused for good", kv["error_queue"])
+    }
+
+    @Test fun reportingDoesNotWriteToStorageOnTheCallersThread() {
+        online = false
+        setup()
+        repeat(3) { ErrorReporter.report("source", "slow") }
+        assertFalse(Thread.currentThread() in writers)
+        val end = System.currentTimeMillis() + 5_000
+        while (kv["error_queue"]?.contains("\"occurrences\":3") != true && System.currentTimeMillis() < end) Thread.sleep(10)
+        assertTrue("saved shortly after", kv["error_queue"]!!.contains("\"occurrences\":3"))
+        assertTrue(kv["recent_problems"]!!.contains("slow"))
+    }
+
+    @Test fun aCrashIsSavedBeforeReportReturns() {
+        online = false
+        setup()
+        ErrorReporter.report("crash", "java.lang.Error: gone")
+        assertTrue(kv["error_queue"]!!.contains("gone"))
     }
 
     @Test fun fingerprintsGroupVariants() {
