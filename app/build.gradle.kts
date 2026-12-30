@@ -150,7 +150,7 @@ dependencies {
     // JVM unit tests (parsers run on plain Jsoup/JSON, no device needed).
     testImplementation("junit:junit:4.13.2")
     // Android's org.json is a stub in unit tests; the real library stands in for it.
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20261213")
     // Android and Compose tests on the JVM, no emulator needed.
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
